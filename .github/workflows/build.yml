@@ -4,6 +4,9 @@ on:
   push:
     branches: [ main, master ]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,8 +20,9 @@ jobs:
         run: chmod +x gradlew
       - name: Build Debug APK
         run: ./gradlew assembleDebug
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - name: Publish APK to Releases
+        uses: softprops/action-gh-release@v3
         with:
-          name: waveWall-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          tag_name: latest
+          name: waveWall APK (Latest)
+          files: app/build/outputs/apk/debug/*.apk
