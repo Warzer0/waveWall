@@ -144,11 +144,11 @@ class SpotifyListenerService : NotificationListenerService() {
         }
         NowPlaying.isPlaying = c?.playbackState?.state == PlaybackState.STATE_PLAYING
 
-        if (bmp == null && NowPlaying.art == null && meta != null) {
+        if (meta != null) {
             val uri = meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
                 ?: meta.getString(MediaMetadata.METADATA_KEY_ART_URI)
                 ?: meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
-            if (uri != null && uri != lastTriedArtUri) {
+            if (uri != null && (songChanged || uri != lastTriedArtUri)) {
                 lastTriedArtUri = uri
                 fetchArt(uri, title, artist)
             }
