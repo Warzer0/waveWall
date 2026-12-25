@@ -20,9 +20,11 @@ jobs:
         run: chmod +x gradlew
       - name: Build Debug APK
         run: ./gradlew assembleDebug
+      - name: Rename APK
+        run: mv app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/waveWall.apk
       - name: Publish APK to Releases
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: latest
-          name: waveWall APK (Latest)
-          files: app/build/outputs/apk/debug/*.apk
+          tag_name: build-${{ github.run_number }}
+          name: waveWall APK #${{ github.run_number }}
+          files: app/build/outputs/apk/debug/waveWall.apk
