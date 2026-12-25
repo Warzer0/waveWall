@@ -107,9 +107,17 @@ class SpotifyListenerService : NotificationListenerService() {
         }
     }
 
+    companion object {
+        private val IGNORED_PACKAGES = setOf(
+            "com.google.android.youtube"
+        )
+    }
+
     private fun attachToPlayer(controllers: List<MediaController>?) {
         val old = controller
-        val candidates = controllers?.filter { it.packageName != packageName } ?: emptyList()
+        val candidates = controllers?.filter {
+            it.packageName != packageName && it.packageName !in IGNORED_PACKAGES
+        } ?: emptyList()
         val picked = candidates.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
             ?: candidates.firstOrNull { it.packageName == old?.packageName }
             ?: candidates.firstOrNull()
