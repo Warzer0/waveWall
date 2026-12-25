@@ -59,9 +59,10 @@ object WallpaperController {
                     return@execute
                 }
 
-                if (art == null || title == null) return@execute
+                if (art == null || art.isRecycled || title == null) return@execute
 
-                val key = "$title|$artist|$settingsKey"
+                val artKey = "${System.identityHashCode(art)}:${art.width}x${art.height}"
+                val key = "$title|$artist|$artKey|$settingsKey"
                 if (key == lastKey && applied == target) return@execute
                 lastKey = key
 

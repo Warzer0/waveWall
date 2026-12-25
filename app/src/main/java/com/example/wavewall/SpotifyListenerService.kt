@@ -194,9 +194,20 @@ class SpotifyListenerService : NotificationListenerService() {
             val result = bmp
             main.post {
                 if (result != null && NowPlaying.title == title && NowPlaying.artist == artist) {
-                    NowPlaying.art = result
-                    NowPlaying.onChange?.invoke()
-                    schedulePush()
+                    val current = NowPlaying.art
+                    val currentPixels = if (current != null && !current.isRecycled) {
+                        current.width.toLong() * current.height.toLong()
+                    } else 0L
+                    val resultPixels = result.width.toLong() * result.height.toLong()
+                    if (resultPixels >= currentPixels) {
+                        NowPlaying.art = result
+                        NowPlaying.onChange?.invoke()
+                        schedulePush()
+                    } else {
+                        result.recycle()
+                    }
+                } else if (result != null && !result.isRecycled) {
+                    result.recycle()
                 }
             }
         }.start()

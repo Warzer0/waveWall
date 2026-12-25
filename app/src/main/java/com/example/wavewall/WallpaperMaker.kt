@@ -17,11 +17,15 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.graphics.Typeface
+import android.os.Build
 import android.text.TextPaint
 import android.text.TextUtils
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import java.util.Random
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 object WallpaperMaker {
 
@@ -60,25 +64,44 @@ object WallpaperMaker {
 
     private fun smoothPaint() = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
+    private fun screenSize(context: Context): Pair<Int, Int> {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val w: Int
+        val h: Int
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.maximumWindowMetrics.bounds
+            w = bounds.width()
+            h = bounds.height()
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            w = dm.widthPixels
+            h = dm.heightPixels
+        }
+        return if (w > 0 && h > 0) w to h else {
+            val dm = context.resources.displayMetrics
+            dm.widthPixels to dm.heightPixels
+        }
+    }
+
     /** Used by WallpaperController to scale your saved original wallpapers to the screen. */
     fun fitToScreen(context: Context, src: Bitmap): Bitmap {
-        val dm = context.resources.displayMetrics
-        val out = Bitmap.createBitmap(dm.widthPixels, dm.heightPixels, Bitmap.Config.ARGB_8888)
+        val (w, h) = screenSize(context)
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         drawCenterCrop(
             Canvas(out), src,
-            RectF(0f, 0f, dm.widthPixels.toFloat(), dm.heightPixels.toFloat()),
+            RectF(0f, 0f, w.toFloat(), h.toFloat()),
             smoothPaint()
         )
         return out
     }
 
     fun prepare(context: Context, artIn: Bitmap): Prepared {
-        val dm = context.resources.displayMetrics
-        val w = dm.widthPixels
-        val h = dm.heightPixels
+        val (w, h) = screenSize(context)
         val base = if (artIn.config == Bitmap.Config.HARDWARE)
             (artIn.copy(Bitmap.Config.ARGB_8888, false) ?: artIn) else artIn
-        val enhanced = enhance(base, min(w, 1000))
+        val enhanced = enhance(base, min(w, 1440))
         if (base !== artIn && enhanced !== base) base.recycle()
         return Prepared(enhanced, makeBlur(enhanced, w, h), enhanced !== artIn)
     }
@@ -97,9 +120,7 @@ object WallpaperMaker {
         context: Context, p: Prepared, title: String, artist: String,
         effect: Int = Prefs.effect(context)
     ): Bitmap {
-        val dm = context.resources.displayMetrics
-        val w = dm.widthPixels
-        val h = dm.heightPixels
+        val (w, h) = screenSize(context)
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
 
@@ -168,9 +189,7 @@ object WallpaperMaker {
             return buildHome(context, p, title, artist, effect)
         }
 
-        val dm = context.resources.displayMetrics
-        val w = dm.widthPixels
-        val h = dm.heightPixels
+        val (w, h) = screenSize(context)
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
 
@@ -529,8 +548,10 @@ object WallpaperMaker {
         var made = false
         try {
             while (cur.width < target && cur.height < target) {
-                val nw = minOf(cur.width * 2, target)
-                val nh = minOf(cur.height * 2, target)
+                val factor = minOf(2f, target.toFloat() / max(cur.width, cur.height))
+                val nw = (cur.width * factor).roundToInt()
+                val nh = (cur.height * factor).roundToInt()
+                if (nw <= cur.width && nh <= cur.height) break
                 val next = Bitmap.createScaledBitmap(cur, nw, nh, true)
                 if (made) cur.recycle()
                 cur = next
@@ -556,7 +577,7 @@ object WallpaperMaker {
             Canvas(boosted).drawBitmap(cur, 0f, 0f, p)
             if (made) cur.recycle()
 
-            return if (made) sharpen(boosted, 0.6f) else boosted
+            return if (made) sharpen(boosted, 0.25f) else boosted
         } catch (e: Throwable) {
             return src.copy(Bitmap.Config.ARGB_8888, false) ?: src
         }
