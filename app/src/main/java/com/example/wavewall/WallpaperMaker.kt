@@ -36,6 +36,8 @@ object WallpaperMaker {
     const val EFFECT_GLASS_CARD = 4
     const val EFFECT_CD = 5
     const val EFFECT_ZOOM = 6
+    const val EFFECT_STRETCH = 7
+    const val EFFECT_SOFT_FADE = 8
 
     const val STYLE_BLUR = 0
     const val STYLE_SOLID = 1
@@ -49,10 +51,89 @@ object WallpaperMaker {
     private const val BLUR_RADIUS = 22
     private const val BLUR_DARKEN = 60
 
+    // Edge Stretch effect: blurs the stretched top/bottom strips smoothly without washing out colors
+    private const val STRETCH_BLUR_RADIUS = 10
+
+    // Soft Fade effect: keeps the blurred background rich and vibrant behind the faded cover
+    private const val SOFT_FADE_DARKEN = 20
+
     // Zoom Blur option only: ZOOM_STEP bigger = longer streaks, ZOOM_DARKEN bigger = darker
     private const val ZOOM_STEPS = 10
     private const val ZOOM_STEP = 0.04f
     private const val ZOOM_DARKEN = 28
+
+    /** User-adjustable layout offsets (-100..100, 0 = default center) and text styling. */
+    data class Layout(
+        val artX: Int = 0,
+        val artY: Int = 0,
+        val bgX: Int = 0,
+        val bgY: Int = 0,
+        val textX: Int = 0,
+        val textY: Int = 0,
+        val textAlign: Int = Prefs.TEXT_ALIGN_CENTER,
+        val textColorMode: Int = Prefs.TEXT_COLOR_AUTO,
+        val textShadow: Boolean = true,
+        val textSize: Int = Prefs.TEXT_SIZE_DEFAULT
+    )
+
+    fun readLayout(context: Context, isLock: Boolean = false) = Layout(
+        artX = Prefs.artOffsetX(context, isLock),
+        artY = Prefs.artOffsetY(context, isLock),
+        bgX = Prefs.bgOffsetX(context, isLock),
+        bgY = Prefs.bgOffsetY(context, isLock),
+        textX = Prefs.textOffsetX(context, isLock),
+        textY = Prefs.textOffsetY(context, isLock),
+        textAlign = Prefs.textAlign(context, isLock),
+        textColorMode = Prefs.textColorMode(context, isLock),
+        textShadow = Prefs.textShadow(context, isLock),
+        textSize = Prefs.textSize(context, isLock)
+    )
+
+    private fun artDx(w: Int, layout: Layout) = (layout.artX / 100f) * (w * 0.5f)
+    private fun artDy(h: Int, layout: Layout) = (layout.artY / 100f) * (h * 0.4f)
+    private fun textDx(w: Int, layout: Layout) = (layout.textX / 100f) * (w * 0.45f)
+    private fun textDy(h: Int, layout: Layout) = (layout.textY / 100f) * (h * 0.4f)
+
+    private fun paintAlign(align: Int) = when (align) {
+        Prefs.TEXT_ALIGN_LEFT -> Paint.Align.LEFT
+        Prefs.TEXT_ALIGN_RIGHT -> Paint.Align.RIGHT
+        else -> Paint.Align.CENTER
+    }
+
+    private fun alignedTextX(left: Float, right: Float, align: Int) = when (align) {
+        Prefs.TEXT_ALIGN_LEFT -> left
+        Prefs.TEXT_ALIGN_RIGHT -> right
+        else -> (left + right) / 2f
+    }
+
+    private fun applyTextShadow(paint: TextPaint, w: Int, isDarkText: Boolean, enabled: Boolean) {
+        if (enabled) {
+            val shadowColor = if (isDarkText) Color.argb(110, 255, 255, 255) else Color.argb(185, 0, 0, 0)
+            paint.setShadowLayer(w * 0.012f, 0f, w * 0.004f, shadowColor)
+        } else {
+            paint.clearShadowLayer()
+        }
+    }
+
+    private fun regionLuminance(bmp: Bitmap, rect: RectF): Double {
+        val x0 = rect.left.toInt().coerceIn(0, bmp.width - 1)
+        val x1 = rect.right.toInt().coerceIn(x0, bmp.width - 1)
+        val y0 = rect.top.toInt().coerceIn(0, bmp.height - 1)
+        val y1 = rect.bottom.toInt().coerceIn(y0, bmp.height - 1)
+        val cols = 10
+        val rows = 4
+        var sum = 0.0
+        var count = 0
+        for (ry in 0 until rows) {
+            val y = y0 + ((y1 - y0) * ry) / max(1, rows - 1)
+            for (rx in 0 until cols) {
+                val x = x0 + ((x1 - x0) * rx) / max(1, cols - 1)
+                sum += luminance(bmp.getPixel(x, y))
+                count++
+            }
+        }
+        return if (count > 0) sum / count else 0.0
+    }
 
     /** Enhanced art plus a smooth blurred full-screen background, shared by home and lock. */
     class Prepared(val art: Bitmap, val blur: Bitmap, private val ownsArt: Boolean) {
@@ -97,20 +178,27 @@ object WallpaperMaker {
         return out
     }
 
-    fun prepare(context: Context, artIn: Bitmap): Prepared {
+    fun prepare(context: Context, artIn: Bitmap, layout: Layout = readLayout(context)): Prepared {
         val (w, h) = screenSize(context)
         val base = if (artIn.config == Bitmap.Config.HARDWARE)
             (artIn.copy(Bitmap.Config.ARGB_8888, false) ?: artIn) else artIn
         val enhanced = enhance(base, min(w, 1440))
         if (base !== artIn && enhanced !== base) base.recycle()
-        return Prepared(enhanced, makeBlur(enhanced, w, h), enhanced !== artIn)
+        return Prepared(enhanced, makeBlur(enhanced, w, h, layout.bgX, layout.bgY), enhanced !== artIn)
+    }
+
+    /** Reuses enhanced artwork from [base] with a freshly positioned blurred background. */
+    fun withBlur(context: Context, base: Prepared, bgX: Int, bgY: Int): Prepared {
+        val (w, h) = screenSize(context)
+        return Prepared(base.art, makeBlur(base.art, w, h, bgX, bgY), ownsArt = false)
     }
 
     /** Single-call version: the home screen wallpaper. */
     fun build(context: Context, artIn: Bitmap, title: String, artist: String): Bitmap {
-        val p = prepare(context, artIn)
+        val layout = readLayout(context, isLock = false)
+        val p = prepare(context, artIn, layout)
         try {
-            return buildHome(context, p, title, artist)
+            return buildHome(context, p, title, artist, Prefs.effect(context), layout, isLock = false)
         } finally {
             p.recycle()
         }
@@ -118,50 +206,56 @@ object WallpaperMaker {
 
     fun buildHome(
         context: Context, p: Prepared, title: String, artist: String,
-        effect: Int = Prefs.effect(context)
+        effect: Int = Prefs.effect(context),
+        layout: Layout = readLayout(context, isLock = false),
+        isLock: Boolean = false
     ): Bitmap {
         val (w, h) = screenSize(context)
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
+        val dx = artDx(w, layout)
+        val dy = artDy(h, layout)
 
         when (effect) {
             EFFECT_BLUR -> {
                 drawBackground(canvas, p, w, h)
                 // album art in the middle, with soft edges that melt into the blur
                 val size = w * 0.86f
-                val left = (w - size) / 2f
-                val top = h * 0.29f
+                val left = (w - size) / 2f + dx
+                val top = h * 0.29f + dy
                 drawFeatheredArt(canvas, p.art, RectF(left, top, left + size, top + size), size * 0.07f)
             }
 
             EFFECT_SQUARE -> {
                 drawBackground(canvas, p, w, h)
                 val size = w * 0.78f
-                val left = (w - size) / 2f
-                val top = h * 0.29f
+                val left = (w - size) / 2f + dx
+                val top = h * 0.29f + dy
                 drawRoundedArt(canvas, p.art, RectF(left, top, left + size, top + size), w * 0.04f)
             }
 
             EFFECT_COVER_CARD -> {
                 drawBackground(canvas, p, w, h)
-                drawCard(canvas, p.art, title, artist, w, h, false)
+                drawCard(context, canvas, out, p.art, title, artist, w, h, false, layout, isLock)
             }
 
             EFFECT_GLASS_CARD -> {
                 drawBackground(canvas, p, w, h)
-                drawCard(canvas, p.art, title, artist, w, h, true)
+                drawCard(context, canvas, out, p.art, title, artist, w, h, true, layout, isLock)
             }
 
             EFFECT_CD -> {
                 drawBackground(canvas, p, w, h)
-                drawCd(canvas, p, w, h)
+                drawCd(canvas, p, w, h, layout)
             }
 
             EFFECT_ZOOM -> {
                 val size = w * 0.78f
-                val left = (w - size) / 2f
-                val top = h * 0.29f
-                val zoomBg = makeZoomBg(p.art, w, h, top + size / 2f)
+                val left = (w - size) / 2f + dx
+                val top = h * 0.29f + dy
+                val zoomBg = makeZoomBg(
+                    p.art, w, h, left + size / 2f, top + size / 2f, layout.bgX, layout.bgY
+                )
                 try {
                     canvas.drawBitmap(zoomBg, null, Rect(0, 0, w, h), smoothPaint())
                     canvas.drawColor(Color.argb(ZOOM_DARKEN, 0, 0, 0))
@@ -171,22 +265,35 @@ object WallpaperMaker {
                 drawRoundedArt(canvas, p.art, RectF(left, top, left + size, top + size), w * 0.04f)
             }
 
-            else -> drawDefault(context, canvas, p.art, title, artist, w, h)
+            EFFECT_STRETCH -> {
+                drawStretch(canvas, p.art, w, h, layout)
+            }
+
+            EFFECT_SOFT_FADE -> {
+                drawSoftFade(canvas, p, w, h, layout)
+            }
+
+            else -> drawDefault(context, canvas, out, p.art, title, artist, w, h, layout, isLock)
         }
         return out
     }
 
     /** Lock screen: your chosen lock effect. The default is the smooth blur with a big square cover. */
-    fun buildLock(context: Context, p: Prepared, title: String, artist: String): Bitmap {
+    fun buildLock(
+        context: Context, p: Prepared, title: String, artist: String,
+        layout: Layout = readLayout(context, isLock = true)
+    ): Bitmap {
         val choice = Prefs.lockEffect(context)
         if (choice != 0) {
-            // lock chips: 1-5 same as home, 6 = Classic (Default look), 7 = Zoom Blur
+            // lock chips: 1-5 same as home, 6 = Classic (Default look), 7 = Zoom Blur, 8 = Edge Stretch, 9 = Soft Fade
             val effect = when (choice) {
                 6 -> EFFECT_DEFAULT
                 7 -> EFFECT_ZOOM
+                8 -> EFFECT_STRETCH
+                9 -> EFFECT_SOFT_FADE
                 else -> choice
             }
-            return buildHome(context, p, title, artist, effect)
+            return buildHome(context, p, title, artist, effect, layout, isLock = true)
         }
 
         val (w, h) = screenSize(context)
@@ -196,8 +303,8 @@ object WallpaperMaker {
         drawBackground(canvas, p, w, h)
 
         val size = w * 0.85f
-        val left = (w - size) / 2f
-        val top = h * 0.25f
+        val left = (w - size) / 2f + artDx(w, layout)
+        val top = h * 0.25f + artDy(h, layout)
         drawRoundedArt(canvas, p.art, RectF(left, top, left + size, top + size), w * 0.025f)
         return out
     }
@@ -205,38 +312,33 @@ object WallpaperMaker {
     // ---------------------------------------------------------------- default (your original look)
 
     private fun drawDefault(
-        context: Context, canvas: Canvas, art: Bitmap,
-        title: String, artist: String, w: Int, h: Int
+        context: Context, canvas: Canvas, out: Bitmap, art: Bitmap,
+        title: String, artist: String, w: Int, h: Int, layout: Layout, isLock: Boolean
     ) {
-        val style = Prefs.style(context)
-        val showText = Prefs.showText(context)
-        val auto = Prefs.autoColors(context)
+        val style = Prefs.style(context, isLock)
+        val showText = Prefs.showText(context, isLock)
+        val auto = Prefs.autoColors(context, isLock)
         val paint = smoothPaint()
         val full = RectF(0f, 0f, w.toFloat(), h.toFloat())
 
-        var textColor = Color.WHITE
         var drawArt = true
 
         when (style) {
             STYLE_SOLID, STYLE_GRADIENT -> {
                 val base = if (auto) dominantColor(art) else 0xFF16161C.toInt()
-                val lum: Double
                 if (style == STYLE_SOLID) {
                     canvas.drawColor(base)
-                    lum = luminance(base)
                 } else {
                     val p = Paint()
                     p.shader = LinearGradient(
                         0f, 0f, 0f, h.toFloat(), base, darken(base, 0.35f), Shader.TileMode.CLAMP
                     )
                     canvas.drawRect(full, p)
-                    lum = luminance(darken(base, 0.65f))
                 }
-                if (auto && lum > 0.6) textColor = Color.BLACK
             }
 
             STYLE_ART -> {
-                drawCenterCrop(canvas, art, full, paint)
+                drawCenterCrop(canvas, art, full, paint, layout.bgX.toFloat(), layout.bgY.toFloat())
                 drawArt = false
                 if (showText) {
                     val scrim = Paint()
@@ -250,15 +352,15 @@ object WallpaperMaker {
 
             else -> {
                 val tiny = Bitmap.createScaledBitmap(art, 16, 16, true)
-                canvas.drawBitmap(tiny, null, Rect(0, 0, w, h), paint)
+                drawCenterCrop(canvas, tiny, full, paint, layout.bgX.toFloat(), layout.bgY.toFloat())
                 if (tiny !== art) tiny.recycle()
                 canvas.drawColor(Color.argb(DEFAULT_DARKEN, 0, 0, 0))
             }
         }
 
         val size = (w * 0.78f).toInt()
-        val left = (w - size) / 2f
-        val top = h * 0.30f
+        val left = (w - size) / 2f + artDx(w, layout)
+        val top = h * 0.30f + artDy(h, layout)
         val rect = RectF(left, top, left + size, top + size)
 
         if (drawArt) {
@@ -272,29 +374,55 @@ object WallpaperMaker {
         }
 
         if (showText) {
-            val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = textColor
-                textSize = w * 0.055f
-                typeface = Typeface.DEFAULT_BOLD
-                textAlign = Paint.Align.CENTER
-            }
-            val artistPaint = TextPaint(titlePaint).apply {
-                textSize = w * 0.04f
-                typeface = Typeface.DEFAULT
-                alpha = 200
-            }
+            val align = paintAlign(layout.textAlign)
+            val textScale = layout.textSize / 100f
+            val titleSize = w * 0.055f * textScale
+            val artistSize = w * 0.04f * textScale
+            val maxWidth = if (drawArt) size.toFloat() else w * 0.84f
+            val anchorLeft = if (drawArt) rect.left else w * 0.08f
+            val anchorRight = if (drawArt) rect.right else w * 0.92f
+            val tx = alignedTextX(anchorLeft, anchorRight, layout.textAlign) + textDx(w, layout)
+            val baseTitleY = if (drawArt) rect.bottom + w * 0.1f else h * 0.86f
+            val titleY = baseTitleY + textDy(h, layout)
+            val artistY = titleY + titleSize * 1.28f
 
-            val maxWidth = size.toFloat()
-            val cx = w / 2f
-            val titleY = if (drawArt) rect.bottom + w * 0.1f else h * 0.86f
+            val sampleRect = RectF(
+                anchorLeft + textDx(w, layout),
+                titleY - titleSize,
+                anchorRight + textDx(w, layout),
+                artistY + artistSize * 0.4f
+            )
+            val isDarkText = when (layout.textColorMode) {
+                Prefs.TEXT_COLOR_LIGHT -> false
+                Prefs.TEXT_COLOR_DARK -> true
+                else -> regionLuminance(out, sampleRect) > 0.58
+            }
+            val titleColor = if (isDarkText) 0xFF141418.toInt() else Color.WHITE
+            val artistColor = if (isDarkText) 0xFF2E2E36.toInt() else Color.WHITE
+
+            val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = titleColor
+                textSize = titleSize
+                typeface = Typeface.DEFAULT_BOLD
+                textAlign = align
+            }
+            applyTextShadow(titlePaint, w, isDarkText, layout.textShadow)
+
+            val artistPaint = TextPaint(titlePaint).apply {
+                color = artistColor
+                textSize = artistSize
+                typeface = Typeface.DEFAULT
+                alpha = if (isDarkText) 220 else 215
+            }
+            applyTextShadow(artistPaint, w, isDarkText, layout.textShadow)
 
             canvas.drawText(
                 TextUtils.ellipsize(title, titlePaint, maxWidth, TextUtils.TruncateAt.END).toString(),
-                cx, titleY, titlePaint
+                tx, titleY, titlePaint
             )
             canvas.drawText(
                 TextUtils.ellipsize(artist, artistPaint, maxWidth, TextUtils.TruncateAt.END).toString(),
-                cx, titleY + w * 0.07f, artistPaint
+                tx, artistY, artistPaint
             )
         }
     }
@@ -302,13 +430,14 @@ object WallpaperMaker {
     // ---------------------------------------------------------------- cards
 
     private fun drawCard(
-        canvas: Canvas, art: Bitmap, title: String, artist: String,
-        w: Int, h: Int, glass: Boolean
+        context: Context, canvas: Canvas, out: Bitmap, art: Bitmap, title: String, artist: String,
+        w: Int, h: Int, glass: Boolean, layout: Layout, isLock: Boolean
     ) {
+        val showText = Prefs.showText(context, isLock)
         val cw = w * 0.78f
-        val left = (w - cw) / 2f
-        val top = h * 0.29f
-        val ch = h * 0.43f
+        val left = (w - cw) / 2f + artDx(w, layout)
+        val top = h * 0.29f + artDy(h, layout)
+        val ch = if (showText) h * 0.43f else cw
         val card = RectF(left, top, left + cw, top + ch)
         val radius = cw * 0.07f
         val pad = cw * 0.06f
@@ -353,50 +482,71 @@ object WallpaperMaker {
             canvas.drawPath(path, paint)
         }
 
-        val textH = cw * 0.24f
+        val textH = if (showText) cw * 0.24f else pad
         val artSize = min(cw - 2f * pad, ch - pad - textH)
         val artLeft = left + (cw - artSize) / 2f
-        val artTop = top + pad
+        val artTop = if (showText) top + pad else top + (ch - artSize) / 2f
         val artRect = RectF(artLeft, artTop, artLeft + artSize, artTop + artSize)
         drawRoundedArt(canvas, art, artRect, cw * 0.045f)
 
-        val titleColor = if (glass) Color.WHITE else 0xFF1C1C21.toInt()
-        val artistColor = if (glass) Color.argb(190, 255, 255, 255) else 0xFF5B5B63.toInt()
+        if (!showText) return
+
         val maxW = cw - 2f * pad
-        val textLeft = left + pad
+        val align = paintAlign(layout.textAlign)
+        val textScale = layout.textSize / 100f
+        val tx = alignedTextX(left + pad, left + cw - pad, layout.textAlign) + textDx(w, layout)
+        val titleSize = cw * 0.062f * textScale
+        val artistSize = cw * 0.045f * textScale
+        val titleY = artRect.bottom + titleSize * 1.35f + textDy(h, layout)
+        val artistY = titleY + artistSize * 1.45f
+
+        val sampleRect = RectF(
+            left + pad + textDx(w, layout),
+            titleY - titleSize,
+            left + cw - pad + textDx(w, layout),
+            artistY + artistSize * 0.4f
+        )
+        val isDarkText = when (layout.textColorMode) {
+            Prefs.TEXT_COLOR_LIGHT -> false
+            Prefs.TEXT_COLOR_DARK -> true
+            else -> if (glass) regionLuminance(out, sampleRect) > 0.58 else true
+        }
+        val titleColor = if (isDarkText) 0xFF1C1C21.toInt() else Color.WHITE
+        val artistColor = if (isDarkText) 0xFF4B4B54.toInt() else Color.argb(215, 255, 255, 255)
 
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = titleColor
-            textSize = cw * 0.062f
+            textSize = titleSize
             typeface = Typeface.DEFAULT_BOLD
-            textAlign = Paint.Align.LEFT
+            textAlign = align
         }
+        applyTextShadow(titlePaint, w, isDarkText, layout.textShadow)
+
         val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = artistColor
-            textSize = cw * 0.045f
+            textSize = artistSize
             typeface = Typeface.DEFAULT
-            textAlign = Paint.Align.LEFT
+            textAlign = align
         }
-        val titleY = artRect.bottom + titlePaint.textSize * 1.35f
-        val artistY = titleY + artistPaint.textSize * 1.45f
+        applyTextShadow(artistPaint, w, isDarkText, layout.textShadow)
 
         canvas.drawText(
             TextUtils.ellipsize(title, titlePaint, maxW, TextUtils.TruncateAt.END).toString(),
-            textLeft, titleY, titlePaint
+            tx, titleY, titlePaint
         )
         canvas.drawText(
             TextUtils.ellipsize(artist, artistPaint, maxW, TextUtils.TruncateAt.END).toString(),
-            textLeft, artistY, artistPaint
+            tx, artistY, artistPaint
         )
     }
 
     // ---------------------------------------------------------------- spinning CD (static, tilted)
 
-    private fun drawCd(canvas: Canvas, p: Prepared, w: Int, h: Int) {
+    private fun drawCd(canvas: Canvas, p: Prepared, w: Int, h: Int, layout: Layout) {
         val d = w * 0.52f
         val r = d / 2f
-        val cx = w / 2f
-        val cy = h * 0.29f + r
+        val cx = w / 2f + artDx(w, layout)
+        val cy = h * 0.29f + r + artDy(h, layout)
         val artR = r * 0.55f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -463,16 +613,21 @@ object WallpaperMaker {
      * bigger around the center, and the copies are averaged. Detail gets smeared outward in
      * straight lines from the middle. Built at 1/3 size for speed, then enlarged.
      */
-    private fun makeZoomBg(art: Bitmap, w: Int, h: Int, centerY: Float): Bitmap {
+    private fun makeZoomBg(
+        art: Bitmap, w: Int, h: Int, centerX: Float, centerY: Float, bgX: Int, bgY: Int
+    ): Bitmap {
         val bw = max(w / 3, 90)
         val bh = max(h / 3, 180)
 
         val base = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-        drawCenterCrop(Canvas(base), art, RectF(0f, 0f, bw.toFloat(), bh.toFloat()), smoothPaint())
+        drawCenterCrop(
+            Canvas(base), art, RectF(0f, 0f, bw.toFloat(), bh.toFloat()),
+            smoothPaint(), bgX.toFloat(), bgY.toFloat()
+        )
 
         val out = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
-        val px = bw / 2f
+        val px = centerX * bw / w
         val py = centerY * bh / h
         val p = Paint(Paint.FILTER_BITMAP_FLAG)
 
@@ -491,6 +646,167 @@ object WallpaperMaker {
         return out
     }
 
+    // ---------------------------------------------------------------- edge stretch
+
+    /**
+     * Full-width centered square cover with its top and bottom edges stretched vertically
+     * to fill the screen, softened with StackBlur, and blended seamlessly at the top/bottom seams.
+     */
+    private fun drawStretch(canvas: Canvas, art: Bitmap, w: Int, h: Int, layout: Layout) {
+        val size = min(w, h).toFloat()
+        val left = (w - size) / 2f + artDx(w, layout)
+        val top = (h - size) / 2f + artDy(h, layout)
+        val bottom = top + size
+
+        val sw = art.width
+        val sh = art.height
+        val baseCropScale = max(size / sw, size / sh)
+        val panZoom = if (layout.bgX != 0 || layout.bgY != 0) 1.2f else 1f
+        val cropScale = baseCropScale * panZoom
+        val cw = min(sw.toFloat(), size / cropScale)
+        val ch = min(sh.toFloat(), size / cropScale)
+        val maxSx = max(0f, sw - cw)
+        val maxSy = max(0f, sh - ch)
+        val sxF = (maxSx / 2f + (layout.bgX / 100f) * (maxSx / 2f)).coerceIn(0f, maxSx)
+        val syF = (maxSy / 2f + (layout.bgY / 100f) * (maxSy / 2f)).coerceIn(0f, maxSy)
+        val sx = sxF.toInt().coerceIn(0, max(0, sw - 1))
+        val sy = syF.toInt().coerceIn(0, max(0, sh - 1))
+        val sRight = (sxF + cw).roundToInt().coerceIn(sx + 1, sw)
+        val sBottom = (syF + ch).roundToInt().coerceIn(sy + 1, sh)
+        val stripH = max(2, ((sBottom - sy) * 0.02f).roundToInt()).coerceAtMost(sBottom - sy)
+
+        val bw = max(w / 4, 48)
+        val bh = max(h / 4, 96)
+        val leftB = left * bw / w
+        val rightB = (left + size) * bw / w
+        val topB = (top * bh / h).coerceIn(0f, bh.toFloat())
+        val bottomB = (bottom * bh / h).coerceIn(0f, bh.toFloat())
+
+        val bg = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        try {
+            val bc = Canvas(bg)
+            val bp = smoothPaint()
+            if (leftB > 0f || rightB < bw) {
+                drawCenterCrop(
+                    bc, art, RectF(0f, 0f, bw.toFloat(), bh.toFloat()),
+                    bp, layout.bgX.toFloat(), layout.bgY.toFloat()
+                )
+            }
+            if (topB > 0f) {
+                bc.drawBitmap(
+                    art,
+                    Rect(sx, sy, sRight, sy + stripH),
+                    RectF(leftB, 0f, rightB, topB),
+                    bp
+                )
+            }
+            if (bottomB > topB) {
+                bc.drawBitmap(
+                    art,
+                    Rect(sx, sy, sRight, sBottom),
+                    RectF(leftB, topB, rightB, bottomB),
+                    bp
+                )
+            }
+            if (bottomB < bh) {
+                bc.drawBitmap(
+                    art,
+                    Rect(sx, sBottom - stripH, sRight, sBottom),
+                    RectF(leftB, bottomB, rightB, bh.toFloat()),
+                    bp
+                )
+            }
+            StackBlur.blur(bg, STRETCH_BLUR_RADIUS)
+            canvas.drawBitmap(bg, null, Rect(0, 0, w, h), bp)
+        } finally {
+            bg.recycle()
+        }
+
+        val cs = max(1, size.roundToInt())
+        val layer = Bitmap.createBitmap(cs, cs, Bitmap.Config.ARGB_8888)
+        try {
+            val lc = Canvas(layer)
+            drawCenterCrop(lc, art, RectF(0f, 0f, cs.toFloat(), cs.toFloat()), smoothPaint())
+
+            val fadeFrac = 0.035f
+            val mp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                shader = LinearGradient(
+                    0f, 0f, 0f, cs.toFloat(),
+                    intArrayOf(Color.TRANSPARENT, Color.WHITE, Color.WHITE, Color.TRANSPARENT),
+                    floatArrayOf(0f, fadeFrac, 1f - fadeFrac, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            lc.drawRect(0f, 0f, cs.toFloat(), cs.toFloat(), mp)
+            canvas.drawBitmap(layer, left, top, smoothPaint())
+        } finally {
+            layer.recycle()
+        }
+    }
+
+    // ---------------------------------------------------------------- soft fade
+
+    /**
+     * Full-width cover placed slightly below center with deep, smooth top and bottom fades
+     * melting directly into the vibrant full-screen blurred background.
+     */
+    private fun drawSoftFade(canvas: Canvas, p: Prepared, w: Int, h: Int, layout: Layout) {
+        canvas.drawBitmap(p.blur, null, Rect(0, 0, w, h), smoothPaint())
+        canvas.drawColor(Color.argb(SOFT_FADE_DARKEN, 0, 0, 0))
+
+        val size = min(w, h).toFloat()
+        val left = (w - size) / 2f + artDx(w, layout)
+        val top = h * 0.30f + artDy(h, layout)
+        val cs = max(1, size.roundToInt())
+
+        val layer = Bitmap.createBitmap(cs, cs, Bitmap.Config.ARGB_8888)
+        try {
+            val lc = Canvas(layer)
+            drawCenterCrop(lc, p.art, RectF(0f, 0f, cs.toFloat(), cs.toFloat()), smoothPaint())
+
+            val vMask = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                shader = LinearGradient(
+                    0f, 0f, 0f, cs.toFloat(),
+                    intArrayOf(
+                        Color.argb(0, 255, 255, 255),
+                        Color.argb(90, 255, 255, 255),
+                        Color.argb(210, 255, 255, 255),
+                        Color.argb(255, 255, 255, 255),
+                        Color.argb(255, 255, 255, 255),
+                        Color.argb(195, 255, 255, 255),
+                        Color.argb(65, 255, 255, 255),
+                        Color.argb(0, 255, 255, 255)
+                    ),
+                    floatArrayOf(0f, 0.10f, 0.20f, 0.30f, 0.74f, 0.83f, 0.92f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            lc.drawRect(0f, 0f, cs.toFloat(), cs.toFloat(), vMask)
+
+            // If shifted horizontally, softly fade any exposed side edges too
+            if (left > 0f || left + size < w) {
+                val hMask = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                    shader = LinearGradient(
+                        0f, 0f, cs.toFloat(), 0f,
+                        intArrayOf(
+                            Color.TRANSPARENT, Color.WHITE, Color.WHITE, Color.TRANSPARENT
+                        ),
+                        floatArrayOf(0f, 0.10f, 0.90f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                lc.drawRect(0f, 0f, cs.toFloat(), cs.toFloat(), hMask)
+            }
+
+            canvas.drawBitmap(layer, left, top, smoothPaint())
+        } finally {
+            layer.recycle()
+        }
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /** Smooth blurred background: the art cropped to the screen, blurred, with a light dark layer. */
@@ -499,11 +815,14 @@ object WallpaperMaker {
         canvas.drawColor(Color.argb(BLUR_DARKEN, 0, 0, 0))
     }
 
-    private fun makeBlur(art: Bitmap, w: Int, h: Int): Bitmap {
+    private fun makeBlur(art: Bitmap, w: Int, h: Int, bgX: Int = 0, bgY: Int = 0): Bitmap {
         val bw = max(w / 4, 48)
         val bh = max(h / 4, 96)
         val out = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-        drawCenterCrop(Canvas(out), art, RectF(0f, 0f, bw.toFloat(), bh.toFloat()), smoothPaint())
+        drawCenterCrop(
+            Canvas(out), art, RectF(0f, 0f, bw.toFloat(), bh.toFloat()),
+            smoothPaint(), bgX.toFloat(), bgY.toFloat()
+        )
         StackBlur.blur(out, BLUR_RADIUS)
         return out
     }
@@ -618,14 +937,21 @@ object WallpaperMaker {
         return result
     }
 
-    private fun drawCenterCrop(c: Canvas, src: Bitmap, dst: RectF, paint: Paint) {
+    private fun drawCenterCrop(
+        c: Canvas, src: Bitmap, dst: RectF, paint: Paint,
+        panX: Float = 0f, panY: Float = 0f
+    ) {
         val sw = src.width.toFloat()
         val sh = src.height.toFloat()
-        val scale = max(dst.width() / sw, dst.height() / sh)
-        val cw = dst.width() / scale
-        val ch = dst.height() / scale
-        val sx = (sw - cw) / 2f
-        val sy = (sh - ch) / 2f
+        val baseScale = max(dst.width() / sw, dst.height() / sh)
+        val padScale = if (panX != 0f || panY != 0f) 1.2f else 1f
+        val scale = baseScale * padScale
+        val cw = min(sw, dst.width() / scale)
+        val ch = min(sh, dst.height() / scale)
+        val maxSx = max(0f, sw - cw)
+        val maxSy = max(0f, sh - ch)
+        val sx = (maxSx / 2f + (panX / 100f) * (maxSx / 2f)).coerceIn(0f, maxSx)
+        val sy = (maxSy / 2f + (panY / 100f) * (maxSy / 2f)).coerceIn(0f, maxSy)
         c.drawBitmap(src, Rect(sx.toInt(), sy.toInt(), (sx + cw).toInt(), (sy + ch).toInt()), dst, paint)
     }
 

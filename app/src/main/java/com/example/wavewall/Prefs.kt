@@ -18,24 +18,32 @@ object Prefs {
     fun setEnabled(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("enabled", v).apply()
 
     // Home screen effect: 0 = Default (your original look), 1 = Blur, 2 = Square,
-    // 3 = Cover Card, 4 = Glass Card, 5 = Spinning CD
+    // 3 = Cover Card, 4 = Glass Card, 5 = Spinning CD, 6 = Zoom Blur, 7 = Edge Stretch, 8 = Soft Fade
     fun effect(ctx: Context) = sp(ctx).getInt("effect", 0)
     fun setEffect(ctx: Context, v: Int) = sp(ctx).edit().putInt("effect", v).apply()
 
     // Lock screen effect: 0 = Lock look (default), 1 = Blur, 2 = Square, 3 = Cover Card,
-    // 4 = Glass Card, 5 = Spinning CD, 6 = Classic
+    // 4 = Glass Card, 5 = Spinning CD, 6 = Classic, 7 = Zoom Blur, 8 = Edge Stretch, 9 = Soft Fade
     fun lockEffect(ctx: Context) = sp(ctx).getInt("lockEffect", 0)
     fun setLockEffect(ctx: Context, v: Int) = sp(ctx).edit().putInt("lockEffect", v).apply()
 
+    private fun k(base: String, isLock: Boolean) = if (isLock) "lock_$base" else base
+
     // Used by the Default / Classic look only: 0 = blurred background, 1 = solid, 2 = gradient, 3 = art only
-    fun style(ctx: Context) = sp(ctx).getInt("style", 0)
-    fun setStyle(ctx: Context, v: Int) = sp(ctx).edit().putInt("style", v).apply()
+    fun style(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getInt(k("style", isLock), 0)
+    fun setStyle(ctx: Context, v: Int, isLock: Boolean = false) =
+        sp(ctx).edit().putInt(k("style", isLock), v).apply()
 
-    fun showText(ctx: Context) = sp(ctx).getBoolean("showText", true)
-    fun setShowText(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("showText", v).apply()
+    fun showText(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getBoolean(k("showText", isLock), true)
+    fun setShowText(ctx: Context, v: Boolean, isLock: Boolean = false) =
+        sp(ctx).edit().putBoolean(k("showText", isLock), v).apply()
 
-    fun autoColors(ctx: Context) = sp(ctx).getBoolean("autoColors", true)
-    fun setAutoColors(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("autoColors", v).apply()
+    fun autoColors(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getBoolean(k("autoColors", isLock), true)
+    fun setAutoColors(ctx: Context, v: Boolean, isLock: Boolean = false) =
+        sp(ctx).edit().putBoolean(k("autoColors", isLock), v).apply()
 
     // 0 = home + lock, 1 = home only, 2 = lock only
     fun target(ctx: Context) = sp(ctx).getInt("target", 0)
@@ -43,6 +51,85 @@ object Prefs {
 
     fun fade(ctx: Context) = sp(ctx).getBoolean("fade", false)
     fun setFade(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("fade", v).apply()
+
+    // Layout controls (-100..100, 0 = default center) — stored independently for Home and Lock
+    const val TEXT_ALIGN_LEFT = 0
+    const val TEXT_ALIGN_CENTER = 1
+    const val TEXT_ALIGN_RIGHT = 2
+
+    const val TEXT_COLOR_AUTO = 0
+    const val TEXT_COLOR_LIGHT = 1
+    const val TEXT_COLOR_DARK = 2
+
+    const val TEXT_SIZE_MIN = 50
+    const val TEXT_SIZE_MAX = 200
+    const val TEXT_SIZE_DEFAULT = 100
+
+    fun artOffsetX(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getInt(k("artOffsetX", isLock), 0).coerceIn(-100, 100)
+    fun setArtOffsetX(ctx: Context, v: Int, isLock: Boolean = false) =
+        sp(ctx).edit().putInt(k("artOffsetX", isLock), v.coerceIn(-100, 100)).apply()
+
+    fun artOffsetY(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getInt(k("artOffsetY", isLock), 0).coerceIn(-100, 100)
+    fun setArtOffsetY(ctx: Context, v: Int, isLock: Boolean = false) =
+        sp(ctx).edit().putInt(k("artOffsetY", isLock), v.coerceIn(-100, 100)).apply()
+
+    fun bgOffsetX(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getInt(k("bgOffsetX", isLock), 0).coerceIn(-100, 100)
+    fun setBgOffsetX(ctx: Context, v: Int, isLock: Boolean = false) =
+        sp(ctx).edit().putInt(k("bgOffsetX", isLock), v.coerceIn(-100, 100)).apply()
+
+    fun bgOffsetY(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getInt(k("bgOffsetY", isLock), 0).coerceIn(-100, 100)
+    fun setBgOffsetY(ctx: Context, v: Int, isLock: Boolean = false) =
+        sp(ctx).edit().putInt(k("bgOffsetY", isLock), v.coerceIn(-100, 100)).apply()
+
+    fun textOffsetX(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getInt(k("textOffsetX", isLock), 0).coerceIn(-100, 100)
+    fun setTextOffsetX(ctx: Context, v: Int, isLock: Boolean = false) =
+        sp(ctx).edit().putInt(k("textOffsetX", isLock), v.coerceIn(-100, 100)).apply()
+
+    fun textOffsetY(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getInt(k("textOffsetY", isLock), 0).coerceIn(-100, 100)
+    fun setTextOffsetY(ctx: Context, v: Int, isLock: Boolean = false) =
+        sp(ctx).edit().putInt(k("textOffsetY", isLock), v.coerceIn(-100, 100)).apply()
+
+    fun textAlign(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getInt(k("textAlign", isLock), TEXT_ALIGN_CENTER).coerceIn(0, 2)
+    fun setTextAlign(ctx: Context, v: Int, isLock: Boolean = false) =
+        sp(ctx).edit().putInt(k("textAlign", isLock), v.coerceIn(0, 2)).apply()
+
+    fun textColorMode(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getInt(k("textColorMode", isLock), TEXT_COLOR_AUTO).coerceIn(0, 2)
+    fun setTextColorMode(ctx: Context, v: Int, isLock: Boolean = false) =
+        sp(ctx).edit().putInt(k("textColorMode", isLock), v.coerceIn(0, 2)).apply()
+
+    fun textShadow(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getBoolean(k("textShadow", isLock), true)
+    fun setTextShadow(ctx: Context, v: Boolean, isLock: Boolean = false) =
+        sp(ctx).edit().putBoolean(k("textShadow", isLock), v).apply()
+
+    fun textSize(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getInt(k("textSize", isLock), TEXT_SIZE_DEFAULT)
+            .coerceIn(TEXT_SIZE_MIN, TEXT_SIZE_MAX)
+    fun setTextSize(ctx: Context, v: Int, isLock: Boolean = false) =
+        sp(ctx).edit().putInt(k("textSize", isLock), v.coerceIn(TEXT_SIZE_MIN, TEXT_SIZE_MAX)).apply()
+
+    fun resetLayout(ctx: Context, isLock: Boolean = false) {
+        sp(ctx).edit()
+            .putInt(k("artOffsetX", isLock), 0)
+            .putInt(k("artOffsetY", isLock), 0)
+            .putInt(k("bgOffsetX", isLock), 0)
+            .putInt(k("bgOffsetY", isLock), 0)
+            .putInt(k("textOffsetX", isLock), 0)
+            .putInt(k("textOffsetY", isLock), 0)
+            .putInt(k("textAlign", isLock), TEXT_ALIGN_CENTER)
+            .putInt(k("textColorMode", isLock), TEXT_COLOR_AUTO)
+            .putBoolean(k("textShadow", isLock), true)
+            .putInt(k("textSize", isLock), TEXT_SIZE_DEFAULT)
+            .apply()
+    }
 }
 
 /** Forces Android to disconnect and reconnect the notification listener. */

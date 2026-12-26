@@ -40,8 +40,16 @@ object WallpaperController {
         val artist = NowPlaying.artist ?: ""
         val art = NowPlaying.art
         val target = targetFlags(ctx)
+        fun screenKey(isLock: Boolean) =
+            "${Prefs.style(ctx, isLock)}|${Prefs.showText(ctx, isLock)}|${Prefs.autoColors(ctx, isLock)}" +
+                "|${Prefs.artOffsetX(ctx, isLock)},${Prefs.artOffsetY(ctx, isLock)}" +
+                "|${Prefs.bgOffsetX(ctx, isLock)},${Prefs.bgOffsetY(ctx, isLock)}" +
+                "|${Prefs.textOffsetX(ctx, isLock)},${Prefs.textOffsetY(ctx, isLock)}" +
+                "|${Prefs.textAlign(ctx, isLock)}|${Prefs.textColorMode(ctx, isLock)}" +
+                "|${Prefs.textShadow(ctx, isLock)}|${Prefs.textSize(ctx, isLock)}"
+
         val settingsKey =
-            "${Prefs.effect(ctx)}|${Prefs.lockEffect(ctx)}|${Prefs.style(ctx)}|${Prefs.showText(ctx)}|${Prefs.autoColors(ctx)}|$target"
+            "${Prefs.effect(ctx)}|${Prefs.lockEffect(ctx)}|H:${screenKey(false)}|L:${screenKey(true)}|$target"
 
         executor.execute {
             try {
@@ -86,12 +94,27 @@ object WallpaperController {
     ) {
         val t0 = System.currentTimeMillis()
         var prepared: WallpaperMaker.Prepared? = null
+        var lockPrepared: WallpaperMaker.Prepared? = null
         var home: Bitmap? = null
         var lock: Bitmap? = null
         try {
-            prepared = WallpaperMaker.prepare(ctx, art)
-            if ((target and HOME) != 0) home = WallpaperMaker.buildHome(ctx, prepared, title, artist)
-            if ((target and LOCK) != 0) lock = WallpaperMaker.buildLock(ctx, prepared, title, artist)
+            val homeLayout = WallpaperMaker.readLayout(ctx, isLock = false)
+            val lockLayout = WallpaperMaker.readLayout(ctx, isLock = true)
+            prepared = WallpaperMaker.prepare(ctx, art, homeLayout)
+            if ((target and HOME) != 0) {
+                home = WallpaperMaker.buildHome(
+                    ctx, prepared, title, artist, Prefs.effect(ctx), homeLayout, isLock = false
+                )
+            }
+            if ((target and LOCK) != 0) {
+                val lp = if (lockLayout.bgX == homeLayout.bgX && lockLayout.bgY == homeLayout.bgY) {
+                    prepared
+                } else {
+                    WallpaperMaker.withBlur(ctx, prepared, lockLayout.bgX, lockLayout.bgY)
+                        .also { lockPrepared = it }
+                }
+                lock = WallpaperMaker.buildLock(ctx, lp, title, artist, lockLayout)
+            }
             val t1 = System.currentTimeMillis()
 
             val fade = Prefs.fade(ctx)
@@ -105,6 +128,7 @@ object WallpaperController {
             lastKey = null
             Log.e(TAG, "apply failed", e)
         } finally {
+            lockPrepared?.recycle()
             prepared?.recycle()
             home?.recycle()
             lock?.recycle()
