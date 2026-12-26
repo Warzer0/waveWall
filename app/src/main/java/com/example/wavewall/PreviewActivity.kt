@@ -6,6 +6,8 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.os.Bundle
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.View
 import android.widget.AdapterView
 import android.widget.CompoundButton
@@ -21,12 +23,15 @@ import kotlin.math.roundToInt
 class PreviewActivity : AppCompatActivity() {
 
     private lateinit var iv: ImageView
+    private lateinit var swScreenEnabled: CompoundButton
     private lateinit var spStyle: Spinner
     private lateinit var swText: CompoundButton
     private lateinit var swAuto: CompoundButton
     private lateinit var tvDefaultHint: TextView
     private lateinit var llHomeEffects: View
     private lateinit var llLockEffects: View
+    private lateinit var llBgControls: View
+    private lateinit var llBlurControls: View
     private lateinit var llTextControls: View
     private lateinit var cgTextAlign: ChipGroup
     private lateinit var cgTextColor: ChipGroup
@@ -36,6 +41,7 @@ class PreviewActivity : AppCompatActivity() {
     private lateinit var slArtY: Slider
     private lateinit var slBgX: Slider
     private lateinit var slBgY: Slider
+    private lateinit var slBlur: Slider
     private lateinit var slTextX: Slider
     private lateinit var slTextY: Slider
     private lateinit var slTextSize: Slider
@@ -44,6 +50,7 @@ class PreviewActivity : AppCompatActivity() {
     private lateinit var tvArtY: TextView
     private lateinit var tvBgX: TextView
     private lateinit var tvBgY: TextView
+    private lateinit var tvBlur: TextView
     private lateinit var tvTextX: TextView
     private lateinit var tvTextY: TextView
     private lateinit var tvTextSize: TextView
@@ -81,12 +88,15 @@ class PreviewActivity : AppCompatActivity() {
         setContentView(R.layout.activity_preview)
 
         iv = findViewById(R.id.ivPreview)
+        swScreenEnabled = findViewById(R.id.swScreenEnabled)
         spStyle = findViewById(R.id.spStyle)
         swText = findViewById(R.id.swText)
         swAuto = findViewById(R.id.swAuto)
         tvDefaultHint = findViewById(R.id.tvDefaultHint)
         llHomeEffects = findViewById(R.id.llHomeEffects)
         llLockEffects = findViewById(R.id.llLockEffects)
+        llBgControls = findViewById(R.id.llBgControls)
+        llBlurControls = findViewById(R.id.llBlurControls)
         llTextControls = findViewById(R.id.llTextControls)
         val tabLayoutScreens = findViewById<TabLayout>(R.id.tabLayoutScreens)
         val cgEffect = findViewById<ChipGroup>(R.id.cgEffect)
@@ -99,6 +109,7 @@ class PreviewActivity : AppCompatActivity() {
         slArtY = findViewById(R.id.slArtY)
         slBgX = findViewById(R.id.slBgX)
         slBgY = findViewById(R.id.slBgY)
+        slBlur = findViewById(R.id.slBlur)
         slTextX = findViewById(R.id.slTextX)
         slTextY = findViewById(R.id.slTextY)
         slTextSize = findViewById(R.id.slTextSize)
@@ -107,6 +118,7 @@ class PreviewActivity : AppCompatActivity() {
         tvArtY = findViewById(R.id.tvArtY)
         tvBgX = findViewById(R.id.tvBgX)
         tvBgY = findViewById(R.id.tvBgY)
+        tvBlur = findViewById(R.id.tvBlur)
         tvTextX = findViewById(R.id.tvTextX)
         tvTextY = findViewById(R.id.tvTextY)
         tvTextSize = findViewById(R.id.tvTextSize)
@@ -123,6 +135,14 @@ class PreviewActivity : AppCompatActivity() {
             override fun onTabUnselected(tab: TabLayout.Tab) {}
             override fun onTabReselected(tab: TabLayout.Tab) {}
         })
+
+        // Independent per-screen ON/OFF switch (replaces old Change wallpaper on dropdown)
+        swScreenEnabled.setOnCheckedChangeListener { _, on ->
+            if (syncingControls) return@setOnCheckedChangeListener
+            Prefs.setScreenEnabled(this, on, lockView)
+            WallpaperController.resetState()
+            WallpaperController.update(this)
+        }
 
         // Home effect chips
         cgEffect.check(effectIds[Prefs.effect(this).coerceIn(0, effectIds.size - 1)])
@@ -155,6 +175,7 @@ class PreviewActivity : AppCompatActivity() {
                 if (syncingControls) return
                 if (pos != Prefs.style(this@PreviewActivity, lockView)) {
                     Prefs.setStyle(this@PreviewActivity, pos, lockView)
+                    updateOptionsVisibility()
                     refresh()
                 }
             }
@@ -175,15 +196,19 @@ class PreviewActivity : AppCompatActivity() {
             refresh()
         }
 
-        // Position sliders (-100..100, 0 = center) & text size (50%..200%, 100% = default)
-        bindSlider(slArtX, tvArtX, -100, 100) { Prefs.setArtOffsetX(this, it, lockView) }
-        bindSlider(slArtY, tvArtY, -100, 100) { Prefs.setArtOffsetY(this, it, lockView) }
-        bindSlider(slBgX, tvBgX, -100, 100) { Prefs.setBgOffsetX(this, it, lockView) }
-        bindSlider(slBgY, tvBgY, -100, 100) { Prefs.setBgOffsetY(this, it, lockView) }
-        bindSlider(slTextX, tvTextX, -100, 100) { Prefs.setTextOffsetX(this, it, lockView) }
-        bindSlider(slTextY, tvTextY, -100, 100) { Prefs.setTextOffsetY(this, it, lockView) }
+        // Position sliders (-100..100, double-tap -> 0), blur (0..100, double-tap -> 50), text size (50%..200%, double-tap -> 100%)
+        bindSlider(slArtX, tvArtX, -100, 100, defaultVal = 0) { Prefs.setArtOffsetX(this, it, lockView) }
+        bindSlider(slArtY, tvArtY, -100, 100, defaultVal = 0) { Prefs.setArtOffsetY(this, it, lockView) }
+        bindSlider(slBgX, tvBgX, -100, 100, defaultVal = 0) { Prefs.setBgOffsetX(this, it, lockView) }
+        bindSlider(slBgY, tvBgY, -100, 100, defaultVal = 0) { Prefs.setBgOffsetY(this, it, lockView) }
+        bindSlider(slBlur, tvBlur, Prefs.BLUR_MIN, Prefs.BLUR_MAX, defaultVal = Prefs.BLUR_DEFAULT) {
+            Prefs.setBlurStrength(this, it, lockView)
+        }
+        bindSlider(slTextX, tvTextX, -100, 100, defaultVal = 0) { Prefs.setTextOffsetX(this, it, lockView) }
+        bindSlider(slTextY, tvTextY, -100, 100, defaultVal = 0) { Prefs.setTextOffsetY(this, it, lockView) }
         bindSlider(
             slTextSize, tvTextSize, Prefs.TEXT_SIZE_MIN, Prefs.TEXT_SIZE_MAX,
+            defaultVal = Prefs.TEXT_SIZE_DEFAULT,
             format = { "$it%" }
         ) { Prefs.setTextSize(this, it, lockView) }
 
@@ -230,6 +255,9 @@ class PreviewActivity : AppCompatActivity() {
     private fun syncControlsToCurrentTab() {
         syncingControls = true
         try {
+            swScreenEnabled.text =
+                if (lockView) "Change Lock Screen wallpaper" else "Change Home Screen wallpaper"
+            swScreenEnabled.isChecked = Prefs.screenEnabled(this, lockView)
             spStyle.setSelection(Prefs.style(this, lockView))
             swText.isChecked = Prefs.showText(this, lockView)
             swAuto.isChecked = Prefs.autoColors(this, lockView)
@@ -238,6 +266,7 @@ class PreviewActivity : AppCompatActivity() {
             val ay = Prefs.artOffsetY(this, lockView)
             val bx = Prefs.bgOffsetX(this, lockView)
             val by = Prefs.bgOffsetY(this, lockView)
+            val bl = Prefs.blurStrength(this, lockView)
             val tx = Prefs.textOffsetX(this, lockView)
             val ty = Prefs.textOffsetY(this, lockView)
             val ts = Prefs.textSize(this, lockView)
@@ -250,6 +279,8 @@ class PreviewActivity : AppCompatActivity() {
             tvBgX.text = bx.toString()
             slBgY.value = by.toFloat()
             tvBgY.text = by.toString()
+            slBlur.value = bl.toFloat()
+            tvBlur.text = bl.toString()
             slTextX.value = tx.toFloat()
             tvTextX.text = tx.toString()
             slTextY.value = ty.toFloat()
@@ -270,6 +301,7 @@ class PreviewActivity : AppCompatActivity() {
         label: TextView,
         minVal: Int,
         maxVal: Int,
+        defaultVal: Int,
         format: (Int) -> String = { it.toString() },
         save: (Int) -> Unit
     ) {
@@ -280,6 +312,21 @@ class PreviewActivity : AppCompatActivity() {
                 save(v)
                 refresh()
             }
+        }
+        val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (syncingControls) return false
+                slider.value = defaultVal.toFloat()
+                label.text = format(defaultVal)
+                save(defaultVal)
+                refresh()
+                return true
+            }
+        })
+        slider.setOnTouchListener { v, event ->
+            detector.onTouchEvent(event)
+            if (event.action == MotionEvent.ACTION_UP) v.performClick()
+            false
         }
     }
 
@@ -307,10 +354,14 @@ class PreviewActivity : AppCompatActivity() {
         val showDefaultOptions =
             if (lockView) Prefs.lockEffect(this) == 6
             else Prefs.effect(this) == WallpaperMaker.EFFECT_DEFAULT
-        val vis = if (showDefaultOptions) View.VISIBLE else View.GONE
-        tvDefaultHint.visibility = vis
-        spStyle.visibility = vis
-        swAuto.visibility = vis
+        val defaultVis = if (showDefaultOptions) View.VISIBLE else View.GONE
+        tvDefaultHint.visibility = defaultVis
+        spStyle.visibility = defaultVis
+
+        val style = Prefs.style(this, lockView)
+        val usesAutoColor = showDefaultOptions &&
+            (style == WallpaperMaker.STYLE_SOLID || style == WallpaperMaker.STYLE_GRADIENT)
+        swAuto.visibility = if (usesAutoColor) View.VISIBLE else View.GONE
 
         val activeEffect = if (lockView) {
             when (Prefs.lockEffect(this)) {
@@ -324,12 +375,13 @@ class PreviewActivity : AppCompatActivity() {
         } else {
             Prefs.effect(this)
         }
-        val supportsText = activeEffect == WallpaperMaker.EFFECT_DEFAULT ||
-            activeEffect == WallpaperMaker.EFFECT_COVER_CARD ||
-            activeEffect == WallpaperMaker.EFFECT_GLASS_CARD
-        swText.visibility = if (supportsText) View.VISIBLE else View.GONE
-        llTextControls.visibility =
-            if (supportsText && Prefs.showText(this, lockView)) View.VISIBLE else View.GONE
+        val isEdgeStyle = activeEffect == WallpaperMaker.EFFECT_STRETCH ||
+            activeEffect == WallpaperMaker.EFFECT_SOFT_FADE
+        llBgControls.visibility = if (isEdgeStyle) View.GONE else View.VISIBLE
+        llBlurControls.visibility = if (isEdgeStyle) View.VISIBLE else View.GONE
+
+        swText.visibility = View.VISIBLE
+        llTextControls.visibility = if (Prefs.showText(this, lockView)) View.VISIBLE else View.GONE
     }
 
     private fun refresh() {
@@ -337,13 +389,22 @@ class PreviewActivity : AppCompatActivity() {
         val title = NowPlaying.title ?: "Sample song"
         val artist = NowPlaying.artist ?: "Sample artist"
         val layout = WallpaperMaker.readLayout(this, lockView)
+        val needBlur = if (lockView) {
+            WallpaperMaker.needsSharedBlurForLock(Prefs.lockEffect(this))
+        } else {
+            WallpaperMaker.needsSharedBlur(Prefs.effect(this))
+        }
 
-        val prepKey = "${System.identityHashCode(art)}:${art.width}x${art.height}:${layout.bgX}:${layout.bgY}"
+        val prepKey = if (needBlur) {
+            "${System.identityHashCode(art)}:${art.width}x${art.height}:1:${layout.bgX}:${layout.bgY}"
+        } else {
+            "${System.identityHashCode(art)}:${art.width}x${art.height}:0"
+        }
         val prepared = if (prepKey == cachedPreparedKey && cachedPrepared != null) {
             cachedPrepared!!
         } else {
             cachedPrepared?.recycle()
-            WallpaperMaker.prepare(this, art, layout).also {
+            WallpaperMaker.prepare(this, art, layout, needBlur = needBlur).also {
                 cachedPrepared = it
                 cachedPreparedKey = prepKey
             }

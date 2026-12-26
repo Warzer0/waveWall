@@ -46,7 +46,8 @@ object WallpaperController {
                 "|${Prefs.bgOffsetX(ctx, isLock)},${Prefs.bgOffsetY(ctx, isLock)}" +
                 "|${Prefs.textOffsetX(ctx, isLock)},${Prefs.textOffsetY(ctx, isLock)}" +
                 "|${Prefs.textAlign(ctx, isLock)}|${Prefs.textColorMode(ctx, isLock)}" +
-                "|${Prefs.textShadow(ctx, isLock)}|${Prefs.textSize(ctx, isLock)}"
+                "|${Prefs.textShadow(ctx, isLock)}|${Prefs.textSize(ctx, isLock)}" +
+                "|${Prefs.blurStrength(ctx, isLock)}"
 
         val settingsKey =
             "${Prefs.effect(ctx)}|${Prefs.lockEffect(ctx)}|H:${screenKey(false)}|L:${screenKey(true)}|$target"
@@ -100,14 +101,19 @@ object WallpaperController {
         try {
             val homeLayout = WallpaperMaker.readLayout(ctx, isLock = false)
             val lockLayout = WallpaperMaker.readLayout(ctx, isLock = true)
-            prepared = WallpaperMaker.prepare(ctx, art, homeLayout)
+            val homeNeedsBlur = (target and HOME) != 0 && WallpaperMaker.needsSharedBlur(Prefs.effect(ctx))
+            val lockNeedsBlur = (target and LOCK) != 0 && WallpaperMaker.needsSharedBlurForLock(Prefs.lockEffect(ctx))
+
+            prepared = WallpaperMaker.prepare(ctx, art, homeLayout, needBlur = homeNeedsBlur)
             if ((target and HOME) != 0) {
                 home = WallpaperMaker.buildHome(
                     ctx, prepared, title, artist, Prefs.effect(ctx), homeLayout, isLock = false
                 )
             }
             if ((target and LOCK) != 0) {
-                val lp = if (lockLayout.bgX == homeLayout.bgX && lockLayout.bgY == homeLayout.bgY) {
+                val lp = if (!lockNeedsBlur ||
+                    (homeNeedsBlur && lockLayout.bgX == homeLayout.bgX && lockLayout.bgY == homeLayout.bgY)
+                ) {
                     prepared
                 } else {
                     WallpaperMaker.withBlur(ctx, prepared, lockLayout.bgX, lockLayout.bgY)
@@ -225,10 +231,11 @@ object WallpaperController {
         return fitted
     }
 
-    private fun targetFlags(ctx: Context) = when (Prefs.target(ctx)) {
-        1 -> HOME
-        2 -> LOCK
-        else -> BOTH
+    private fun targetFlags(ctx: Context): Int {
+        var flags = 0
+        if (Prefs.screenEnabled(ctx, isLock = false)) flags = flags or HOME
+        if (Prefs.screenEnabled(ctx, isLock = true)) flags = flags or LOCK
+        return flags
     }
 
     private fun prefs(ctx: Context) =

@@ -45,9 +45,25 @@ object Prefs {
     fun setAutoColors(ctx: Context, v: Boolean, isLock: Boolean = false) =
         sp(ctx).edit().putBoolean(k("autoColors", isLock), v).apply()
 
-    // 0 = home + lock, 1 = home only, 2 = lock only
+    // 0 = home + lock, 1 = home only, 2 = lock only (legacy fallback for screenEnabled)
     fun target(ctx: Context) = sp(ctx).getInt("target", 0)
     fun setTarget(ctx: Context, v: Int) = sp(ctx).edit().putInt("target", v).apply()
+
+    fun screenEnabled(ctx: Context, isLock: Boolean): Boolean {
+        val key = if (isLock) "lock_enabled" else "home_enabled"
+        val p = sp(ctx)
+        if (p.contains(key)) return p.getBoolean(key, true)
+        return when (p.getInt("target", 0)) {
+            1 -> !isLock
+            2 -> isLock
+            else -> true
+        }
+    }
+
+    fun setScreenEnabled(ctx: Context, v: Boolean, isLock: Boolean) {
+        val key = if (isLock) "lock_enabled" else "home_enabled"
+        sp(ctx).edit().putBoolean(key, v).apply()
+    }
 
     fun fade(ctx: Context) = sp(ctx).getBoolean("fade", false)
     fun setFade(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("fade", v).apply()
@@ -64,6 +80,10 @@ object Prefs {
     const val TEXT_SIZE_MIN = 50
     const val TEXT_SIZE_MAX = 200
     const val TEXT_SIZE_DEFAULT = 100
+
+    const val BLUR_MIN = 0
+    const val BLUR_MAX = 100
+    const val BLUR_DEFAULT = 50
 
     fun artOffsetX(ctx: Context, isLock: Boolean = false) =
         sp(ctx).getInt(k("artOffsetX", isLock), 0).coerceIn(-100, 100)
@@ -116,6 +136,12 @@ object Prefs {
     fun setTextSize(ctx: Context, v: Int, isLock: Boolean = false) =
         sp(ctx).edit().putInt(k("textSize", isLock), v.coerceIn(TEXT_SIZE_MIN, TEXT_SIZE_MAX)).apply()
 
+    fun blurStrength(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getInt(k("blurStrength", isLock), BLUR_DEFAULT)
+            .coerceIn(BLUR_MIN, BLUR_MAX)
+    fun setBlurStrength(ctx: Context, v: Int, isLock: Boolean = false) =
+        sp(ctx).edit().putInt(k("blurStrength", isLock), v.coerceIn(BLUR_MIN, BLUR_MAX)).apply()
+
     fun resetLayout(ctx: Context, isLock: Boolean = false) {
         sp(ctx).edit()
             .putInt(k("artOffsetX", isLock), 0)
@@ -128,6 +154,7 @@ object Prefs {
             .putInt(k("textColorMode", isLock), TEXT_COLOR_AUTO)
             .putBoolean(k("textShadow", isLock), true)
             .putInt(k("textSize", isLock), TEXT_SIZE_DEFAULT)
+            .putInt(k("blurStrength", isLock), BLUR_DEFAULT)
             .apply()
     }
 }

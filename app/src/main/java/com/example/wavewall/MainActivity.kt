@@ -5,14 +5,13 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
-import android.widget.AdapterView
 import android.widget.Button
 import android.widget.CompoundButton
 import android.widget.ImageView
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,6 +25,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var tvAccess: TextView
     private lateinit var ivArt: ImageView
+    private lateinit var btnHome: Button
+    private lateinit var btnLock: Button
     private var promptShown = false
 
     private val pickHome =
@@ -45,6 +46,8 @@ class MainActivity : AppCompatActivity() {
         tvStatus = findViewById(R.id.tvStatus)
         tvAccess = findViewById(R.id.tvAccess)
         ivArt = findViewById(R.id.ivArt)
+        btnHome = findViewById(R.id.btnHome)
+        btnLock = findViewById(R.id.btnLock)
 
         // On / off switch (turning it off restores your wallpapers, turning it on resets the listener)
         val swEnabled = findViewById<CompoundButton>(R.id.swEnabled)
@@ -56,24 +59,6 @@ class MainActivity : AppCompatActivity() {
             WallpaperController.update(this)
         }
 
-        // Where to change the wallpaper
-        val spTarget = findViewById<Spinner>(R.id.spTarget)
-        spTarget.adapter = whiteAdapter(
-            this, listOf("Home and lock screen", "Home screen only", "Lock screen only")
-        )
-        spTarget.setSelection(Prefs.target(this))
-        spTarget.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                if (pos != Prefs.target(this@MainActivity)) {
-                    Prefs.setTarget(this@MainActivity, pos)
-                    WallpaperController.resetState()
-                    WallpaperController.update(this@MainActivity)
-                }
-            }
-
-            override fun onNothingSelected(p: AdapterView<*>?) {}
-        }
-
         // Smooth fade
         val swFade = findViewById<CompoundButton>(R.id.swFade)
         swFade.isChecked = Prefs.fade(this)
@@ -83,17 +68,32 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, PreviewActivity::class.java))
         }
 
-        findViewById<Button>(R.id.btnHome).setOnClickListener { pickHome.launch("image/*") }
-        findViewById<Button>(R.id.btnLock).setOnClickListener { pickLock.launch("image/*") }
+        btnHome.setOnClickListener { pickHome.launch("image/*") }
+        btnLock.setOnClickListener { pickLock.launch("image/*") }
 
         tvAccess.setOnClickListener { openNotificationAccess() }
-        findViewById<TextView>(R.id.tvAutostart).setOnClickListener { openAutostart() }
+
+        val tvAutostart = findViewById<TextView>(R.id.tvAutostart)
+        val maker = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
+        val isXiaomi = maker.contains("xiaomi") || maker.contains("redmi") || maker.contains("poco")
+        tvAutostart.visibility = if (isXiaomi) View.VISIBLE else View.GONE
+        tvAutostart.setOnClickListener { openAutostart() }
+
+        updateFallbackLabels()
+    }
+
+    private fun updateFallbackLabels() {
+        val homeSaved = File(filesDir, "original_home.png").exists()
+        val lockSaved = File(filesDir, "original_lock.png").exists()
+        btnHome.text = if (homeSaved) "Home fallback wallpaper (Saved)" else "Home fallback wallpaper (Not set)"
+        btnLock.text = if (lockSaved) "Lock fallback wallpaper (Saved)" else "Lock fallback wallpaper (Not set)"
     }
 
     override fun onResume() {
         super.onResume()
         NowPlaying.onChange = { runOnUiThread { render() } }
         render()
+        updateFallbackLabels()
 
         val hasAccess = hasNotificationAccess()
         tvAccess.text =
@@ -154,6 +154,7 @@ class MainActivity : AppCompatActivity() {
             File(filesDir, fileName).outputStream().use {
                 bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
             }
+            updateFallbackLabels()
             Toast.makeText(this, "$label wallpaper saved", Toast.LENGTH_SHORT).show()
         } catch (e: Throwable) {
             Toast.makeText(this, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
