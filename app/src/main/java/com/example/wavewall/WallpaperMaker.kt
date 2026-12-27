@@ -103,10 +103,10 @@ object WallpaperMaker {
         else -> needsSharedBlur(lockChoice)
     }
 
-    private fun artDx(w: Int, layout: Layout) = (layout.artX / 100f) * (w * 0.5f)
-    private fun artDy(h: Int, layout: Layout) = (layout.artY / 100f) * (h * 0.4f)
-    private fun textDx(w: Int, layout: Layout) = (layout.textX / 100f) * (w * 0.45f)
-    private fun textDy(h: Int, layout: Layout) = (layout.textY / 100f) * (h * 0.4f)
+    private fun artDx(w: Int, layout: Layout) = (layout.artX / 100f) * (w * 1.25f)
+    private fun artDy(h: Int, layout: Layout) = (layout.artY / 100f) * (h * 1.0f)
+    private fun textDx(w: Int, layout: Layout) = (layout.textX / 100f) * (w * 1.0f)
+    private fun textDy(h: Int, layout: Layout) = (layout.textY / 100f) * (h * 1.0f)
 
     private fun paintAlign(align: Int) = when (align) {
         Prefs.TEXT_ALIGN_LEFT -> Paint.Align.LEFT
