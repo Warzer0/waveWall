@@ -47,6 +47,19 @@
             </intent-filter>
         </service>
 
+        <service
+            android:name=".WaveWallLiveService"
+            android:exported="true"
+            android:label="WaveWall Live"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/wavewall_live_wallpaper" />
+        </service>
+
     </application>
 
 </manifest>

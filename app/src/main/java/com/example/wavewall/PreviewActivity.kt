@@ -1,5 +1,6 @@
 package com.example.wavewall
 
+import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
@@ -13,6 +14,9 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
@@ -55,12 +59,14 @@ class PreviewActivity : AppCompatActivity() {
     private lateinit var llLockEffects: View
     private lateinit var llBgControls: View
     private lateinit var llBlurControls: View
+    private lateinit var llRotationControls: View
     private lateinit var llTextControls: View
     private lateinit var cgTextAlign: ChipGroup
     private lateinit var cgTextColor: ChipGroup
     private lateinit var swTextShadow: CompoundButton
 
     private lateinit var slArtSize: Slider
+    private lateinit var slRotation: Slider
     private lateinit var slArtX: Slider
     private lateinit var slArtY: Slider
     private lateinit var slBgX: Slider
@@ -71,6 +77,7 @@ class PreviewActivity : AppCompatActivity() {
     private lateinit var slTextSize: Slider
 
     private lateinit var tvArtSize: TextView
+    private lateinit var tvRotation: TextView
     private lateinit var tvArtX: TextView
     private lateinit var tvArtY: TextView
     private lateinit var tvBgX: TextView
@@ -87,6 +94,28 @@ class PreviewActivity : AppCompatActivity() {
     private var syncingControls = false
     private var promptShown = false
     private var pickingForLock = false
+    private var resumed = false
+    private var spinDeg = 0f
+    private var lastSpinMs = 0L
+    private val spinHandler = Handler(Looper.getMainLooper())
+    private val spinTick = object : Runnable {
+        override fun run() {
+            if (!resumed || !shouldAnimatePreview()) {
+                lastSpinMs = 0L
+                return
+            }
+            val now = SystemClock.elapsedRealtime()
+            if (lastSpinMs > 0L) {
+                val dtSec = ((now - lastSpinMs).coerceIn(0L, 120L)) / 1000f
+                val eff = activeEffectForCurrentTab()
+                val speed = if (eff == WallpaperMaker.EFFECT_CASSETTE) 62f else 36f
+                spinDeg = (spinDeg + dtSec * speed) % 360f
+            }
+            lastSpinMs = now
+            drawAnimatedPreviewFrame()
+            spinHandler.postDelayed(this, 40L)
+        }
+    }
 
     private val pickFallback =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -101,14 +130,14 @@ class PreviewActivity : AppCompatActivity() {
     private val effectIds = listOf(
         R.id.chipDefault, R.id.chipBlur, R.id.chipSquare,
         R.id.chipCover, R.id.chipGlass, R.id.chipCd, R.id.chipZoom,
-        R.id.chipStretch, R.id.chipSoftFade
+        R.id.chipStretch, R.id.chipSoftFade, R.id.chipCassette
     )
 
-    // lock chip id -> lock effect number (0 = Lock look, 1-5 = same effects, 6 = Classic, 7 = Zoom Blur, 8 = Edge Stretch, 9 = Soft Fade)
+    // lock chip id -> lock effect number (0 = Lock look, 1-5 = same effects, 6 = Classic, 7 = Zoom Blur, 8 = Edge Stretch, 9 = Soft Fade, 10 = Cassette)
     private val lockEffectIds = listOf(
         R.id.chipLockLook, R.id.chipLBlur, R.id.chipLSquare,
         R.id.chipLCover, R.id.chipLGlass, R.id.chipLCd, R.id.chipLClassic, R.id.chipLZoom,
-        R.id.chipLStretch, R.id.chipLSoftFade
+        R.id.chipLStretch, R.id.chipLSoftFade, R.id.chipLCassette
     )
 
     private val alignIds = listOf(
@@ -138,6 +167,7 @@ class PreviewActivity : AppCompatActivity() {
         llLockEffects = findViewById(R.id.llLockEffects)
         llBgControls = findViewById(R.id.llBgControls)
         llBlurControls = findViewById(R.id.llBlurControls)
+        llRotationControls = findViewById(R.id.llRotationControls)
         llTextControls = findViewById(R.id.llTextControls)
         val tabLayoutScreens = findViewById<TabLayout>(R.id.tabLayoutScreens)
         val cgEffect = findViewById<ChipGroup>(R.id.cgEffect)
@@ -147,6 +177,7 @@ class PreviewActivity : AppCompatActivity() {
         swTextShadow = findViewById(R.id.swTextShadow)
 
         slArtSize = findViewById(R.id.slArtSize)
+        slRotation = findViewById(R.id.slRotation)
         slArtX = findViewById(R.id.slArtX)
         slArtY = findViewById(R.id.slArtY)
         slBgX = findViewById(R.id.slBgX)
@@ -157,6 +188,7 @@ class PreviewActivity : AppCompatActivity() {
         slTextSize = findViewById(R.id.slTextSize)
 
         tvArtSize = findViewById(R.id.tvArtSize)
+        tvRotation = findViewById(R.id.tvRotation)
         tvArtX = findViewById(R.id.tvArtX)
         tvArtY = findViewById(R.id.tvArtY)
         tvBgX = findViewById(R.id.tvBgX)
@@ -344,15 +376,18 @@ class PreviewActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         NowPlaying.onChange = {
             runOnUiThread {
                 updateNowPlayingText()
                 refresh()
+                updatePreviewAnimation()
             }
         }
         updateNowPlayingText()
         updateFallbackButton()
         refresh()
+        updatePreviewAnimation()
 
         val hasAccess = hasNotificationAccess()
         tvAccessBadge.visibility = if (hasAccess) View.GONE else View.VISIBLE
@@ -373,7 +408,11 @@ class PreviewActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        resumed = false
+        spinHandler.removeCallbacks(spinTick)
+        lastSpinMs = 0L
         NowPlaying.onChange = null
+        NowPlaying.onLiveChange?.invoke()
         WallpaperController.resetState()
         WallpaperController.update(this)
     }
@@ -447,6 +486,17 @@ class PreviewActivity : AppCompatActivity() {
             setOnCheckedChangeListener { _, on -> Prefs.setFade(this@PreviewActivity, on) }
         }
         container.addView(swFade)
+
+        val liveActive = isLiveWallpaperActive()
+        val tvLive = TextView(this).apply {
+            text = if (liveActive) "Live wallpaper: ON (spinning CD & Cassette)"
+            else "Use as Live Wallpaper (spinning CD & Cassette)"
+            setPadding(0, padV, 0, padV)
+            setTextColor(if (liveActive) 0xFF81C784.toInt() else 0xFFC4B5FD.toInt())
+            textSize = 14f
+            setOnClickListener { openLiveWallpaperPicker() }
+        }
+        container.addView(tvLive)
 
         val hasAccess = hasNotificationAccess()
         val tvAccess = TextView(this).apply {
@@ -586,6 +636,7 @@ class PreviewActivity : AppCompatActivity() {
             swAuto.isChecked = Prefs.autoColors(this, lockView)
 
             val artSz = Prefs.artSize(this, lockView)
+            val rot = Prefs.cassetteRotation(this, lockView)
             val ax = Prefs.artOffsetX(this, lockView)
             val ay = Prefs.artOffsetY(this, lockView)
             val bx = Prefs.bgOffsetX(this, lockView)
@@ -597,6 +648,8 @@ class PreviewActivity : AppCompatActivity() {
 
             slArtSize.value = artSz.toFloat()
             tvArtSize.text = "$artSz%"
+            slRotation.value = rot.toFloat()
+            tvRotation.text = "$rot°"
             slArtX.value = ax.toFloat()
             tvArtX.text = ax.toString()
             slArtY.value = ay.toFloat()
@@ -661,6 +714,7 @@ class PreviewActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        spinHandler.removeCallbacks(spinTick)
         iv.setImageBitmap(null)
         shown?.let { if (!it.isRecycled) it.recycle() }
         shown = null
@@ -668,6 +722,79 @@ class PreviewActivity : AppCompatActivity() {
         cachedPrepared = null
         cachedPreparedKey = null
         super.onDestroy()
+    }
+
+    private fun isLiveWallpaperActive(): Boolean {
+        return try {
+            WallpaperManager.getInstance(this).wallpaperInfo?.packageName == packageName
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun openLiveWallpaperPicker() {
+        try {
+            val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
+                putExtra(
+                    WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                    ComponentName(this@PreviewActivity, WaveWallLiveService::class.java)
+                )
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {
+            try {
+                startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER))
+            } catch (_: Throwable) {
+                Toast.makeText(this, "Live wallpaper picker not available", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun activeEffectForCurrentTab(): Int = if (lockView) {
+        when (Prefs.lockEffect(this)) {
+            6 -> WallpaperMaker.EFFECT_DEFAULT
+            7 -> WallpaperMaker.EFFECT_ZOOM
+            8 -> WallpaperMaker.EFFECT_STRETCH
+            9 -> WallpaperMaker.EFFECT_SOFT_FADE
+            10 -> WallpaperMaker.EFFECT_CASSETTE
+            0 -> -1
+            else -> Prefs.lockEffect(this)
+        }
+    } else {
+        Prefs.effect(this)
+    }
+
+    private fun shouldAnimatePreview(): Boolean {
+        val eff = activeEffectForCurrentTab()
+        val isAnimStyle = eff == WallpaperMaker.EFFECT_CD || eff == WallpaperMaker.EFFECT_CASSETTE
+        val art = NowPlaying.art
+        return isAnimStyle && NowPlaying.isPlaying && art != null && !art.isRecycled
+    }
+
+    private fun updatePreviewAnimation() {
+        spinHandler.removeCallbacks(spinTick)
+        if (resumed && shouldAnimatePreview()) {
+            lastSpinMs = SystemClock.elapsedRealtime()
+            spinHandler.postDelayed(spinTick, 40L)
+        } else {
+            lastSpinMs = 0L
+        }
+    }
+
+    private fun drawAnimatedPreviewFrame() {
+        val prep = cachedPrepared ?: return
+        val buf = shown ?: return
+        if (prep.art.isRecycled || buf.isRecycled) return
+        val eff = activeEffectForCurrentTab()
+        val title = NowPlaying.title ?: "Sample song"
+        val artist = NowPlaying.artist ?: "Sample artist"
+        val layout = WallpaperMaker.readLayout(this, lockView)
+        val showText = Prefs.showText(this, lockView)
+        WallpaperMaker.renderAnimatedFrame(
+            Canvas(buf), prep, title, artist, buf.width, buf.height, eff, layout, showText,
+            spinDeg = spinDeg, tapeProgress = NowPlaying.progressFraction()
+        )
+        iv.invalidate()
     }
 
     /** Shows the effect row for the screen being previewed and context-relevant options. */
@@ -687,25 +814,17 @@ class PreviewActivity : AppCompatActivity() {
             (style == WallpaperMaker.STYLE_SOLID || style == WallpaperMaker.STYLE_GRADIENT)
         swAuto.visibility = if (usesAutoColor) View.VISIBLE else View.GONE
 
-        val activeEffect = if (lockView) {
-            when (Prefs.lockEffect(this)) {
-                6 -> WallpaperMaker.EFFECT_DEFAULT
-                7 -> WallpaperMaker.EFFECT_ZOOM
-                8 -> WallpaperMaker.EFFECT_STRETCH
-                9 -> WallpaperMaker.EFFECT_SOFT_FADE
-                0 -> -1
-                else -> Prefs.lockEffect(this)
-            }
-        } else {
-            Prefs.effect(this)
-        }
+        val activeEffect = activeEffectForCurrentTab()
         val isEdgeStyle = activeEffect == WallpaperMaker.EFFECT_STRETCH ||
             activeEffect == WallpaperMaker.EFFECT_SOFT_FADE
         llBgControls.visibility = if (isEdgeStyle) View.GONE else View.VISIBLE
         llBlurControls.visibility = if (isEdgeStyle) View.VISIBLE else View.GONE
+        llRotationControls.visibility =
+            if (activeEffect == WallpaperMaker.EFFECT_CASSETTE) View.VISIBLE else View.GONE
 
         swText.visibility = View.VISIBLE
         llTextControls.visibility = if (Prefs.showText(this, lockView)) View.VISIBLE else View.GONE
+        updatePreviewAnimation()
     }
 
     private fun refresh() {
@@ -735,10 +854,11 @@ class PreviewActivity : AppCompatActivity() {
         }
 
         val bmp = if (lockView) {
-            WallpaperMaker.buildLock(this, prepared, title, artist, layout)
+            WallpaperMaker.buildLock(this, prepared, title, artist, layout, spinDeg = spinDeg)
         } else {
             WallpaperMaker.buildHome(
-                this, prepared, title, artist, Prefs.effect(this), layout, isLock = false
+                this, prepared, title, artist, Prefs.effect(this), layout,
+                isLock = false, spinDeg = spinDeg
             )
         }
 
@@ -746,6 +866,7 @@ class PreviewActivity : AppCompatActivity() {
         iv.setImageBitmap(bmp)
         shown = bmp
         if (old != null && !old.isRecycled) old.recycle()
+        NowPlaying.onLiveChange?.invoke()
     }
 
     private fun sampleArt(): Bitmap {

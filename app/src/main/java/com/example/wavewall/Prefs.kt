@@ -18,12 +18,12 @@ object Prefs {
     fun setEnabled(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("enabled", v).apply()
 
     // Home screen effect: 0 = Default (your original look), 1 = Blur, 2 = Square,
-    // 3 = Cover Card, 4 = Glass Card, 5 = Spinning CD, 6 = Zoom Blur, 7 = Edge Stretch, 8 = Soft Fade
+    // 3 = Cover Card, 4 = Glass Card, 5 = Spinning CD, 6 = Zoom Blur, 7 = Edge Stretch, 8 = Soft Fade, 9 = Cassette
     fun effect(ctx: Context) = sp(ctx).getInt("effect", 0)
     fun setEffect(ctx: Context, v: Int) = sp(ctx).edit().putInt("effect", v).apply()
 
     // Lock screen effect: 0 = Lock look (default), 1 = Blur, 2 = Square, 3 = Cover Card,
-    // 4 = Glass Card, 5 = Spinning CD, 6 = Classic, 7 = Zoom Blur, 8 = Edge Stretch, 9 = Soft Fade
+    // 4 = Glass Card, 5 = Spinning CD, 6 = Classic, 7 = Zoom Blur, 8 = Edge Stretch, 9 = Soft Fade, 10 = Cassette
     fun lockEffect(ctx: Context) = sp(ctx).getInt("lockEffect", 0)
     fun setLockEffect(ctx: Context, v: Int) = sp(ctx).edit().putInt("lockEffect", v).apply()
 
@@ -89,11 +89,23 @@ object Prefs {
     const val BLUR_MAX = 100
     const val BLUR_DEFAULT = 50
 
+    const val CASSETTE_ROT_MIN = -180
+    const val CASSETTE_ROT_MAX = 180
+    const val CASSETTE_ROT_DEFAULT = 0
+
     fun artSize(ctx: Context, isLock: Boolean = false) =
         sp(ctx).getInt(k("artSize", isLock), ART_SIZE_DEFAULT)
             .coerceIn(ART_SIZE_MIN, ART_SIZE_MAX)
     fun setArtSize(ctx: Context, v: Int, isLock: Boolean = false) =
         sp(ctx).edit().putInt(k("artSize", isLock), v.coerceIn(ART_SIZE_MIN, ART_SIZE_MAX)).apply()
+
+    fun cassetteRotation(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getInt(k("cassetteRotation", isLock), CASSETTE_ROT_DEFAULT)
+            .coerceIn(CASSETTE_ROT_MIN, CASSETTE_ROT_MAX)
+    fun setCassetteRotation(ctx: Context, v: Int, isLock: Boolean = false) =
+        sp(ctx).edit().putInt(
+            k("cassetteRotation", isLock), v.coerceIn(CASSETTE_ROT_MIN, CASSETTE_ROT_MAX)
+        ).apply()
 
     fun artOffsetX(ctx: Context, isLock: Boolean = false) =
         sp(ctx).getInt(k("artOffsetX", isLock), 0).coerceIn(-100, 100)
@@ -155,6 +167,7 @@ object Prefs {
     fun resetLayout(ctx: Context, isLock: Boolean = false) {
         sp(ctx).edit()
             .putInt(k("artSize", isLock), ART_SIZE_DEFAULT)
+            .putInt(k("cassetteRotation", isLock), CASSETTE_ROT_DEFAULT)
             .putInt(k("artOffsetX", isLock), 0)
             .putInt(k("artOffsetY", isLock), 0)
             .putInt(k("bgOffsetX", isLock), 0)

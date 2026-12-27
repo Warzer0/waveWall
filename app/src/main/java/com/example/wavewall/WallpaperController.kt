@@ -41,7 +41,7 @@ object WallpaperController {
         val target = targetFlags(ctx)
         fun screenKey(isLock: Boolean) =
             "${Prefs.style(ctx, isLock)}|${Prefs.showText(ctx, isLock)}|${Prefs.autoColors(ctx, isLock)}" +
-                "|${Prefs.artSize(ctx, isLock)}" +
+                "|${Prefs.artSize(ctx, isLock)}|${Prefs.cassetteRotation(ctx, isLock)}" +
                 "|${Prefs.artOffsetX(ctx, isLock)},${Prefs.artOffsetY(ctx, isLock)}" +
                 "|${Prefs.bgOffsetX(ctx, isLock)},${Prefs.bgOffsetY(ctx, isLock)}" +
                 "|${Prefs.textOffsetX(ctx, isLock)},${Prefs.textOffsetY(ctx, isLock)}" +
@@ -55,6 +55,8 @@ object WallpaperController {
         executor.execute {
             try {
                 val wm = WallpaperManager.getInstance(ctx)
+                // Don't overwrite WaveWall's own live wallpaper with a static bitmap
+                if (wm.wallpaperInfo?.packageName == ctx.packageName) return@execute
                 if (!wm.isWallpaperSupported || !wm.isSetWallpaperAllowed) {
                     Log.w(TAG, "wallpaper changes not allowed on this device")
                     return@execute

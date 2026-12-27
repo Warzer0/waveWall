@@ -209,6 +209,11 @@ class SpotifyListenerService : NotificationListenerService() {
             else -> currentArt
         }
         NowPlaying.isPlaying = c?.playbackState?.state == PlaybackState.STATE_PLAYING
+        val pbState = c?.playbackState
+        NowPlaying.durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+        NowPlaying.positionMs = pbState?.position?.coerceAtLeast(0L) ?: 0L
+        NowPlaying.positionTimeMs = pbState?.lastPositionUpdateTime ?: 0L
+        NowPlaying.playbackSpeed = pbState?.playbackSpeed ?: 1f
 
         // Also check the player's media notification icon if metadata art is missing or tiny
         if (c != null && title != null) {
@@ -236,7 +241,7 @@ class SpotifyListenerService : NotificationListenerService() {
             "WaveWall",
             "pkg=${c?.packageName} title=${NowPlaying.title} playing=${NowPlaying.isPlaying} art=$dim uri=$uri status=${NowPlaying.artStatus}"
         )
-        main.post { NowPlaying.onChange?.invoke() }
+        main.post { NowPlaying.notifyChanged() }
         schedulePush()
     }
 
@@ -264,7 +269,7 @@ class SpotifyListenerService : NotificationListenerService() {
             NowPlaying.art = bmp
             NowPlaying.artStatus = "notif ${bmp.width}x${bmp.height}"
             Log.d("WaveWall", "notif art ${bmp.width}x${bmp.height} from ${sbn.packageName}")
-            main.post { NowPlaying.onChange?.invoke() }
+            main.post { NowPlaying.notifyChanged() }
             schedulePush()
         }
     }
@@ -389,7 +394,7 @@ class SpotifyListenerService : NotificationListenerService() {
                     if (resultPixels >= currentPixels) {
                         NowPlaying.art = result
                         NowPlaying.artStatus = "${result.width}×${result.height}"
-                        NowPlaying.onChange?.invoke()
+                        NowPlaying.notifyChanged()
                         schedulePush()
                     } else {
                         result.recycle()
@@ -399,7 +404,7 @@ class SpotifyListenerService : NotificationListenerService() {
                     if (result == null && NowPlaying.title == title && NowPlaying.artist == artist) {
                         if (NowPlaying.art == null) {
                             NowPlaying.artStatus = finalErr
-                            NowPlaying.onChange?.invoke()
+                            NowPlaying.notifyChanged()
                         }
                         // Allow retry on the next callback if fetch failed for the current song
                         if (lastTriedArtUri == uriStr) {

@@ -21,9 +21,12 @@ import android.text.TextUtils
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import java.util.Random
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 object WallpaperMaker {
 
@@ -36,6 +39,7 @@ object WallpaperMaker {
     const val EFFECT_ZOOM = 6
     const val EFFECT_STRETCH = 7
     const val EFFECT_SOFT_FADE = 8
+    const val EFFECT_CASSETTE = 9
 
     const val STYLE_BLUR = 0
     const val STYLE_SOLID = 1
@@ -57,7 +61,7 @@ object WallpaperMaker {
     private const val ZOOM_STEP = 0.04f
     private const val ZOOM_DARKEN = 28
 
-    /** User-adjustable layout offsets (-100..100, 0 = default center) and text/blur styling. */
+    /** User-adjustable layout offsets (-100..100, 0 = default center) and text/blur/rotation styling. */
     data class Layout(
         val artSize: Int = Prefs.ART_SIZE_DEFAULT,
         val artX: Int = 0,
@@ -70,7 +74,8 @@ object WallpaperMaker {
         val textColorMode: Int = Prefs.TEXT_COLOR_AUTO,
         val textShadow: Boolean = true,
         val textSize: Int = Prefs.TEXT_SIZE_DEFAULT,
-        val blurStrength: Int = Prefs.BLUR_DEFAULT
+        val blurStrength: Int = Prefs.BLUR_DEFAULT,
+        val rotation: Int = Prefs.CASSETTE_ROT_DEFAULT
     )
 
     fun readLayout(context: Context, isLock: Boolean = false) = Layout(
@@ -85,14 +90,15 @@ object WallpaperMaker {
         textColorMode = Prefs.textColorMode(context, isLock),
         textShadow = Prefs.textShadow(context, isLock),
         textSize = Prefs.textSize(context, isLock),
-        blurStrength = Prefs.blurStrength(context, isLock)
+        blurStrength = Prefs.blurStrength(context, isLock),
+        rotation = Prefs.cassetteRotation(context, isLock)
     )
 
     /** True for effects that render the shared pre-blurred full-screen background bitmap. */
     fun needsSharedBlur(effect: Int) =
         effect == EFFECT_BLUR || effect == EFFECT_SQUARE ||
             effect == EFFECT_COVER_CARD || effect == EFFECT_GLASS_CARD ||
-            effect == EFFECT_CD
+            effect == EFFECT_CD || effect == EFFECT_CASSETTE
 
     fun needsSharedBlurForLock(lockChoice: Int) = when (lockChoice) {
         0 -> true
@@ -100,6 +106,7 @@ object WallpaperMaker {
         7 -> false // Zoom Blur
         8 -> false // Edge Stretch
         9 -> false // Soft Fade
+        10 -> true // Cassette
         else -> needsSharedBlur(lockChoice)
     }
 
@@ -150,9 +157,9 @@ object WallpaperMaker {
     }
 
     private fun drawOverlayText(
-        canvas: Canvas, out: Bitmap, title: String, artist: String,
+        canvas: Canvas, out: Bitmap?, title: String, artist: String,
         w: Int, h: Int, anchorLeft: Float, anchorRight: Float, baseTitleY: Float,
-        layout: Layout
+        layout: Layout, fallbackBmp: Bitmap? = null
     ) {
         val align = paintAlign(layout.textAlign)
         val textScale = layout.textSize / 100f
@@ -172,7 +179,19 @@ object WallpaperMaker {
         val isDarkText = when (layout.textColorMode) {
             Prefs.TEXT_COLOR_LIGHT -> false
             Prefs.TEXT_COLOR_DARK -> true
-            else -> regionLuminance(out, sampleRect) > 0.58
+            else -> when {
+                out != null && !out.isRecycled -> regionLuminance(out, sampleRect) > 0.58
+                fallbackBmp != null && !fallbackBmp.isRecycled -> {
+                    val sx = fallbackBmp.width.toFloat() / max(1, w)
+                    val sy = fallbackBmp.height.toFloat() / max(1, h)
+                    val scaled = RectF(
+                        sampleRect.left * sx, sampleRect.top * sy,
+                        sampleRect.right * sx, sampleRect.bottom * sy
+                    )
+                    regionLuminance(fallbackBmp, scaled) > 0.58
+                }
+                else -> false
+            }
         }
         val titleColor = if (isDarkText) 0xFF141418.toInt() else Color.WHITE
         val artistColor = if (isDarkText) 0xFF2E2E36.toInt() else Color.WHITE
@@ -203,8 +222,12 @@ object WallpaperMaker {
         )
     }
 
-    /** Enhanced art plus an optional smooth blurred full-screen background, shared by home and lock. */
+    /** Original art plus an optional smooth blurred full-screen background, shared by home, lock, and live wallpaper. */
     class Prepared(val art: Bitmap, val blur: Bitmap?, private val ownsArt: Boolean) {
+        val dominant: Int by lazy {
+            if (!art.isRecycled) dominantColor(art) else 0xFF3A3A4A.toInt()
+        }
+
         fun recycle() {
             if (ownsArt && !art.isRecycled) art.recycle()
             if (blur != null && !blur.isRecycled) blur.recycle()
@@ -282,7 +305,9 @@ object WallpaperMaker {
         context: Context, p: Prepared, title: String, artist: String,
         effect: Int = Prefs.effect(context),
         layout: Layout = readLayout(context, isLock = false),
-        isLock: Boolean = false
+        isLock: Boolean = false,
+        spinDeg: Float = 0f,
+        tapeProgress: Float = NowPlaying.progressFraction()
     ): Bitmap {
         val (w, h) = screenSize(context)
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -338,20 +363,11 @@ object WallpaperMaker {
                 drawCard(context, canvas, out, p.art, title, artist, w, h, true, layout, isLock)
             }
 
-            EFFECT_CD -> {
-                drawBackground(canvas, p, w, h)
-                drawCd(canvas, p, w, h, layout)
-                if (showText) {
-                    val baseD = w * 0.52f
-                    val d = baseD * artScale
-                    val cy = h * 0.29f + baseD / 2f + dy
-                    drawOverlayText(
-                        canvas, out, title, artist, w, h,
-                        w * 0.11f, w * 0.89f,
-                        min(cy + d / 2f + w * 0.10f, h * 0.86f), layout
-                    )
-                }
-            }
+            EFFECT_CD -> renderAnimatedCd(canvas, p, out, title, artist, w, h, layout, showText, spinDeg)
+
+            EFFECT_CASSETTE -> renderAnimatedCassette(
+                canvas, p, out, title, artist, w, h, layout, showText, spinDeg, tapeProgress
+            )
 
             EFFECT_ZOOM -> {
                 val baseSize = w * 0.78f
@@ -404,22 +420,76 @@ object WallpaperMaker {
         return out
     }
 
+    /** Direct-to-surface drawing helper for live wallpaper (avoids allocating a full-screen bitmap per frame). */
+    internal fun renderAnimatedFrame(
+        canvas: Canvas, p: Prepared, title: String, artist: String,
+        w: Int, h: Int, effect: Int, layout: Layout, showText: Boolean,
+        spinDeg: Float, tapeProgress: Float
+    ) {
+        if (effect == EFFECT_CASSETTE) {
+            renderAnimatedCassette(canvas, p, null, title, artist, w, h, layout, showText, spinDeg, tapeProgress)
+        } else {
+            renderAnimatedCd(canvas, p, null, title, artist, w, h, layout, showText, spinDeg)
+        }
+    }
+
+    private fun renderAnimatedCd(
+        canvas: Canvas, p: Prepared, out: Bitmap?, title: String, artist: String,
+        w: Int, h: Int, layout: Layout, showText: Boolean, spinDeg: Float
+    ) {
+        drawBackground(canvas, p, w, h)
+        drawCd(canvas, p, w, h, layout, spinDeg)
+        if (showText) {
+            val baseD = w * 0.52f
+            val d = baseD * (layout.artSize / 100f)
+            val cy = h * 0.29f + baseD / 2f + artDy(h, layout)
+            drawOverlayText(
+                canvas, out, title, artist, w, h,
+                w * 0.11f, w * 0.89f,
+                min(cy + d / 2f + w * 0.10f, h * 0.86f), layout,
+                fallbackBmp = p.blur
+            )
+        }
+    }
+
+    private fun renderAnimatedCassette(
+        canvas: Canvas, p: Prepared, out: Bitmap?, title: String, artist: String,
+        w: Int, h: Int, layout: Layout, showText: Boolean, spinDeg: Float, tapeProgress: Float
+    ) {
+        drawBackground(canvas, p, w, h)
+        val bounds = drawCassette(canvas, p, w, h, layout, spinDeg, tapeProgress)
+        if (showText) {
+            drawOverlayText(
+                canvas, out, title, artist, w, h,
+                w * 0.08f, w * 0.92f,
+                min(bounds.bottom + w * 0.08f, h * 0.86f), layout,
+                fallbackBmp = p.blur
+            )
+        }
+    }
+
     /** Lock screen: your chosen lock effect. The default is the smooth blur with a big square cover. */
     fun buildLock(
         context: Context, p: Prepared, title: String, artist: String,
-        layout: Layout = readLayout(context, isLock = true)
+        layout: Layout = readLayout(context, isLock = true),
+        spinDeg: Float = 0f,
+        tapeProgress: Float = NowPlaying.progressFraction()
     ): Bitmap {
         val choice = Prefs.lockEffect(context)
         if (choice != 0) {
-            // lock chips: 1-5 same as home, 6 = Classic (Default look), 7 = Zoom Blur, 8 = Edge Stretch, 9 = Soft Fade
+            // lock chips: 1-5 same as home, 6 = Classic (Default look), 7 = Zoom Blur, 8 = Edge Stretch, 9 = Soft Fade, 10 = Cassette
             val effect = when (choice) {
                 6 -> EFFECT_DEFAULT
                 7 -> EFFECT_ZOOM
                 8 -> EFFECT_STRETCH
                 9 -> EFFECT_SOFT_FADE
+                10 -> EFFECT_CASSETTE
                 else -> choice
             }
-            return buildHome(context, p, title, artist, effect, layout, isLock = true)
+            return buildHome(
+                context, p, title, artist, effect, layout,
+                isLock = true, spinDeg = spinDeg, tapeProgress = tapeProgress
+            )
         }
 
         val (w, h) = screenSize(context)
@@ -679,9 +749,11 @@ object WallpaperMaker {
         )
     }
 
-    // ---------------------------------------------------------------- spinning CD (static, tilted)
+    // ---------------------------------------------------------------- spinning CD
 
-    private fun drawCd(canvas: Canvas, p: Prepared, w: Int, h: Int, layout: Layout) {
+    private fun drawCd(
+        canvas: Canvas, p: Prepared, w: Int, h: Int, layout: Layout, spinDeg: Float = 0f
+    ) {
         val baseD = w * 0.52f
         val d = baseD * (layout.artSize / 100f)
         val r = d / 2f
@@ -691,7 +763,7 @@ object WallpaperMaker {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
         canvas.save()
-        canvas.rotate(-14f, cx, cy)
+        canvas.rotate(-14f + spinDeg, cx, cy)
 
         // black disc
         paint.style = Paint.Style.FILL
@@ -744,6 +816,335 @@ object WallpaperMaker {
         paint.strokeWidth = 2f
         paint.color = Color.argb(200, 0, 0, 0)
         canvas.drawCircle(cx, cy, holeR, paint)
+    }
+
+    // ---------------------------------------------------------------- frosted tinted cassette
+
+    /**
+     * Minimal frosted translucent cassette tinted with the album art's dominant color.
+     * The left magnetic tape spool shrinks while the right spool grows as the song plays,
+     * and both toothed reels spin smoothly in Live Wallpaper mode.
+     */
+    private fun drawCassette(
+        canvas: Canvas, p: Prepared, w: Int, h: Int,
+        layout: Layout, spinDeg: Float, tapeProgress: Float
+    ): RectF {
+        val baseW = w * 0.86f
+        val baseH = baseW / 1.58f
+        val cw = baseW * (layout.artSize / 100f)
+        val ch = cw / 1.58f
+        val cx = w / 2f + artDx(w, layout)
+        val cy = h * 0.30f + baseH / 2f + artDy(h, layout)
+        val shell = RectF(cx - cw / 2f, cy - ch / 2f, cx + cw / 2f, cy + ch / 2f)
+        val corner = cw * 0.038f
+
+        // Compute soft frosted tint from dominant color (lift very dark covers so shell stays visible)
+        val hsv = FloatArray(3)
+        Color.colorToHSV(p.dominant, hsv)
+        if (hsv[2] < 0.38f) hsv[2] = 0.38f
+        hsv[1] = min(hsv[1] * 0.92f, 0.85f)
+        val tint = Color.HSVToColor(hsv)
+        val tr = Color.red(tint)
+        val tg = Color.green(tint)
+        val tb = Color.blue(tint)
+        val darkTint = darken(tint, 0.45f)
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        canvas.save()
+        if (layout.rotation != 0) canvas.rotate(layout.rotation.toFloat(), cx, cy)
+
+        // Soft floating shadow beneath the cassette
+        val shadow = RectF(shell.left, shell.top + ch * 0.032f, shell.right, shell.bottom + ch * 0.042f)
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(95, 0, 0, 0)
+        canvas.drawRoundRect(shadow, corner * 1.1f, corner * 1.1f, paint)
+
+        // Translucent frosted acrylic shell tinted with album art color
+        paint.shader = LinearGradient(
+            shell.left, shell.top, shell.right, shell.bottom,
+            intArrayOf(
+                Color.argb(150, tr, tg, tb),
+                Color.argb(105, tr, tg, tb),
+                Color.argb(145, Color.red(darkTint), Color.green(darkTint), Color.blue(darkTint))
+            ),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(shell, corner, corner, paint)
+        paint.shader = null
+
+        // Subtle glass sheen across the top half of the shell
+        paint.shader = LinearGradient(
+            0f, shell.top, 0f, shell.bottom,
+            intArrayOf(
+                Color.argb(72, 255, 255, 255),
+                Color.argb(18, 255, 255, 255),
+                Color.argb(0, 255, 255, 255),
+                Color.argb(38, 0, 0, 0)
+            ),
+            floatArrayOf(0f, 0.30f, 0.58f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(shell, corner, corner, paint)
+        paint.shader = null
+
+        // Inner bevel structural ribs along left/right edges
+        val ribW = cw * 0.022f
+        val ribInset = cw * 0.028f
+        paint.color = Color.argb(46, 255, 255, 255)
+        canvas.drawRoundRect(
+            RectF(shell.left + ribInset, shell.top + ch * 0.14f, shell.left + ribInset + ribW, shell.bottom - ch * 0.16f),
+            ribW / 2f, ribW / 2f, paint
+        )
+        canvas.drawRoundRect(
+            RectF(shell.right - ribInset - ribW, shell.top + ch * 0.14f, shell.right - ribInset, shell.bottom - ch * 0.16f),
+            ribW / 2f, ribW / 2f, paint
+        )
+
+        // Album art label sticker (wide rounded rect with clipped top corners)
+        val labelLeft = shell.left + cw * 0.068f
+        val labelRight = shell.right - cw * 0.068f
+        val labelTop = shell.top + ch * 0.115f
+        val labelBottom = shell.top + ch * 0.725f
+        val labelRect = RectF(labelLeft, labelTop, labelRight, labelBottom)
+        val labelCorner = cw * 0.032f
+
+        val labelPath = Path().apply {
+            addRoundRect(labelRect, labelCorner, labelCorner, Path.Direction.CW)
+        }
+        canvas.save()
+        canvas.clipPath(labelPath)
+        drawCenterCrop(canvas, p.art, labelRect, smoothPaint())
+        // Very subtle tinted edge vignette so the label feels tucked inside the acrylic shell
+        paint.style = Paint.Style.FILL
+        paint.shader = LinearGradient(
+            0f, labelTop, 0f, labelBottom,
+            intArrayOf(Color.argb(26, 255, 255, 255), Color.TRANSPARENT, Color.argb(38, 0, 0, 0)),
+            floatArrayOf(0f, 0.25f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(labelRect, paint)
+        paint.shader = null
+        canvas.restore()
+
+        // Crisp subtle rim around the label sticker
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = max(1.2f, cw * 0.0028f)
+        paint.color = Color.argb(120, 255, 255, 255)
+        canvas.drawRoundRect(labelRect, labelCorner, labelCorner, paint)
+
+        // Center tape window cutout showing left/right shrinking/growing magnetic tape spools
+        val winW = cw * 0.56f
+        val winH = ch * 0.225f
+        val winCy = labelTop + labelRect.height() * 0.54f
+        val winRect = RectF(cx - winW / 2f, winCy - winH / 2f, cx + winW / 2f, winCy + winH / 2f)
+        val winCorner = winH * 0.48f
+
+        val winPath = Path().apply {
+            addRoundRect(winRect, winCorner, winCorner, Path.Direction.CW)
+        }
+
+        // Left & right reel centers sit symmetrically inside the window
+        val reelSpacing = winW * 0.305f
+        val leftReelX = cx - reelSpacing
+        val rightReelX = cx + reelSpacing
+        val reelOuterR = winH * 0.405f
+        val hubOuterR = reelOuterR * 0.92f
+        val hubInnerR = reelOuterR * 0.58f
+
+        // Area-preserving magnetic tape spool radii (left shrinks, right grows as song progresses)
+        val prog = tapeProgress.coerceIn(0f, 1f)
+        val maxTapeR = reelSpacing * 0.95f
+        val minTapeR = hubOuterR * 1.03f
+        val areaSpan = max(0f, maxTapeR * maxTapeR - minTapeR * minTapeR)
+        val leftTapeR = sqrt(minTapeR * minTapeR + areaSpan * (1f - prog))
+        val rightTapeR = sqrt(minTapeR * minTapeR + areaSpan * prog)
+
+        canvas.save()
+        canvas.clipPath(winPath)
+
+        // Smoked dark window backing (subtle translucent look)
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(140, 14, 14, 18)
+        canvas.drawRect(winRect, paint)
+
+        // Magnetic tape spools
+        fun drawTapeSpool(rx: Float, tapeR: Float) {
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb(235, 34, 24, 19)
+            canvas.drawCircle(rx, winCy, tapeR, paint)
+            // Subtle concentric ribbon sheen rings
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = max(1f, cw * 0.002f)
+            paint.color = Color.argb(30, 255, 232, 210)
+            var rr = minTapeR + (tapeR - minTapeR) * 0.25f
+            while (rr < tapeR - 2f) {
+                canvas.drawCircle(rx, winCy, rr, paint)
+                rr += max(3.5f, cw * 0.012f)
+            }
+            // Thin highlight along outer edge of spool
+            paint.color = Color.argb(72, 190, 160, 130)
+            canvas.drawCircle(rx, winCy, tapeR, paint)
+        }
+        drawTapeSpool(leftReelX, leftTapeR)
+        drawTapeSpool(rightReelX, rightTapeR)
+
+        // Center gauge tick marks inside the clear window gap
+        val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(115, 255, 255, 255)
+            strokeWidth = max(1f, cw * 0.0026f)
+            strokeCap = Paint.Cap.ROUND
+        }
+        for (i in -2..2) {
+            val tx = cx + i * (winW * 0.036f)
+            val halfTick = if (i == 0) winH * 0.21f else winH * 0.13f
+            canvas.drawLine(tx, winCy - halfTick, tx, winCy + halfTick, tickPaint)
+        }
+
+        // Translucent frosted window frame shadow around recessed interior
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = max(3f, cw * 0.008f)
+        paint.color = Color.argb(95, 0, 0, 0)
+        canvas.drawRoundRect(winRect, winCorner, winCorner, paint)
+
+        canvas.restore()
+
+        // Crisp rim around the tape window cutout
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = max(1.8f, cw * 0.0042f)
+        paint.color = Color.argb(190, 255, 255, 255)
+        canvas.drawRoundRect(winRect, winCorner, winCorner, paint)
+
+        // White toothed/spoked rotating reels
+        fun drawReel(rx: Float) {
+            // Subtle dark collar ring
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = max(2f, cw * 0.0055f)
+            paint.color = Color.argb(175, 16, 16, 20)
+            canvas.drawCircle(rx, winCy, hubOuterR, paint)
+
+            canvas.save()
+            canvas.rotate(spinDeg, rx, winCy)
+
+            // Frosted white hub rim
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = max(2.2f, hubOuterR - hubInnerR)
+            paint.color = Color.argb(238, 245, 245, 250)
+            canvas.drawCircle(rx, winCy, (hubOuterR + hubInnerR) / 2f, paint)
+
+            // 6 inner gear teeth that clearly show smooth rotation
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb(242, 250, 250, 255)
+            val toothW = max(2.5f, hubInnerR * 0.24f)
+            val toothLen = max(3f, hubInnerR * 0.28f)
+            for (i in 0 until 6) {
+                canvas.save()
+                canvas.rotate(i * 60f, rx, winCy)
+                canvas.drawRoundRect(
+                    RectF(rx - toothW / 2f, winCy - hubInnerR - toothW * 0.1f, rx + toothW / 2f, winCy - hubInnerR + toothLen),
+                    toothW * 0.3f, toothW * 0.3f, paint
+                )
+                canvas.restore()
+            }
+            canvas.restore()
+
+            // Center spindle hole ring
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = max(1f, cw * 0.0025f)
+            paint.color = Color.argb(145, 255, 255, 255)
+            canvas.drawCircle(rx, winCy, hubInnerR * 0.72f, paint)
+        }
+        drawReel(leftReelX)
+        drawReel(rightReelX)
+
+        // Bottom trapezoid tape bridge ridge
+        val trapTop = shell.bottom - ch * 0.23f
+        val trapBot = shell.bottom
+        val trapTopHalf = cw * 0.32f
+        val trapBotHalf = cw * 0.365f
+        val trap = Path().apply {
+            moveTo(cx - trapTopHalf, trapTop)
+            lineTo(cx + trapTopHalf, trapTop)
+            lineTo(cx + trapBotHalf, trapBot)
+            lineTo(cx - trapBotHalf, trapBot)
+            close()
+        }
+        paint.style = Paint.Style.FILL
+        paint.shader = LinearGradient(
+            0f, trapTop, 0f, trapBot,
+            intArrayOf(Color.argb(75, 255, 255, 255), Color.argb(65, 0, 0, 0)),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(trap, paint)
+        paint.shader = null
+
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = max(1.4f, cw * 0.003f)
+        paint.color = Color.argb(135, 255, 255, 255)
+        canvas.drawPath(trap, paint)
+
+        // 4 guide holes along the bottom trapezoid bridge
+        val holeY = trapTop + (trapBot - trapTop) * 0.62f
+        val holeR = ch * 0.036f
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(185, 14, 14, 18)
+        canvas.drawCircle(cx - cw * 0.21f, holeY, holeR, paint)
+        canvas.drawCircle(cx + cw * 0.21f, holeY, holeR, paint)
+        val slotW = holeR * 1.9f
+        val slotH = holeR * 1.55f
+        canvas.drawRoundRect(
+            RectF(cx - cw * 0.10f - slotW / 2f, holeY - slotH / 2f, cx - cw * 0.10f + slotW / 2f, holeY + slotH / 2f),
+            holeR * 0.4f, holeR * 0.4f, paint
+        )
+        canvas.drawRoundRect(
+            RectF(cx + cw * 0.10f - slotW / 2f, holeY - slotH / 2f, cx + cw * 0.10f + slotW / 2f, holeY + slotH / 2f),
+            holeR * 0.4f, holeR * 0.4f, paint
+        )
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = max(1f, cw * 0.0022f)
+        paint.color = Color.argb(120, 255, 255, 255)
+        canvas.drawCircle(cx - cw * 0.21f, holeY, holeR, paint)
+        canvas.drawCircle(cx + cw * 0.21f, holeY, holeR, paint)
+
+        // 5 recessed metallic screws (4 corners + 1 bottom center)
+        val sOffX = cw * 0.042f
+        val sOffY = ch * 0.068f
+        val sR = max(3f, cw * 0.017f)
+        fun drawScrew(sx: Float, sy: Float) {
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb(135, 24, 24, 30)
+            canvas.drawCircle(sx, sy, sR, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = max(1f, sR * 0.22f)
+            paint.color = Color.argb(180, 235, 235, 242)
+            canvas.drawCircle(sx, sy, sR, paint)
+            val arm = sR * 0.56f
+            canvas.drawLine(sx - arm, sy, sx + arm, sy, paint)
+            canvas.drawLine(sx, sy - arm, sx, sy + arm, paint)
+        }
+        drawScrew(shell.left + sOffX, shell.top + sOffY)
+        drawScrew(shell.right - sOffX, shell.top + sOffY)
+        drawScrew(shell.left + sOffX, shell.bottom - sOffY)
+        drawScrew(shell.right - sOffX, shell.bottom - sOffY)
+        drawScrew(cx, trapTop + (trapBot - trapTop) * 0.28f)
+
+        // Outer frosted acrylic glass border
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = max(2f, cw * 0.0042f)
+        paint.color = Color.argb(170, 255, 255, 255)
+        canvas.drawRoundRect(shell, corner, corner, paint)
+
+        canvas.restore()
+
+        // Return the axis-aligned bounding box after rotation so text sits cleanly below
+        val rad = Math.toRadians(layout.rotation.toDouble())
+        val halfW = cw / 2f
+        val halfH = ch / 2f
+        val rotHalfW = (halfW * kotlin.math.abs(cos(rad)) + halfH * kotlin.math.abs(sin(rad))).toFloat()
+        val rotHalfH = (halfW * kotlin.math.abs(sin(rad)) + halfH * kotlin.math.abs(cos(rad))).toFloat()
+        return RectF(cx - rotHalfW, cy - rotHalfH, cx + rotHalfW, cy + rotHalfH)
     }
 
     // ---------------------------------------------------------------- zoom blur (separate option)

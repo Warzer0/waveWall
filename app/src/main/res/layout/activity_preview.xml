@@ -283,6 +283,14 @@
                         android:layout_height="wrap_content"
                         android:text="Soft Fade"
                         android:textColor="#FFFFFF" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipCassette"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Cassette"
+                        android:textColor="#FFFFFF" />
                 </com.google.android.material.chip.ChipGroup>
             </HorizontalScrollView>
         </LinearLayout>
@@ -396,6 +404,14 @@
                         android:layout_height="wrap_content"
                         android:text="Soft Fade"
                         android:textColor="#FFFFFF" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipLCassette"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Cassette"
+                        android:textColor="#FFFFFF" />
                 </com.google.android.material.chip.ChipGroup>
             </HorizontalScrollView>
         </LinearLayout>
@@ -506,6 +522,54 @@
             android:valueFrom="40"
             android:valueTo="150"
             app:labelBehavior="gone" />
+
+        <!-- Rotation (Cassette only) -->
+        <LinearLayout
+            android:id="@+id/llRotationControls"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/hdrRotation"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="?attr/selectableItemBackground"
+                android:clickable="true"
+                android:focusable="true"
+                android:orientation="horizontal"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Rotation"
+                    android:textColor="#9A9AA8"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/tvRotation"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="0°"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <com.google.android.material.slider.Slider
+                android:id="@+id/slRotation"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:stepSize="1"
+                android:value="0"
+                android:valueFrom="-180"
+                android:valueTo="180"
+                app:labelBehavior="gone" />
+        </LinearLayout>
 
         <!-- Main image X / Y -->
         <LinearLayout
