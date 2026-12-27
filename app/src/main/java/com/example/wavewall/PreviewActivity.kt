@@ -383,7 +383,11 @@ class PreviewActivity : AppCompatActivity() {
         val artist = NowPlaying.artist
         val playing = NowPlaying.isPlaying && title != null
         val art = NowPlaying.art
-        val dim = if (playing && art != null && !art.isRecycled) " · ${art.width}×${art.height}" else ""
+        val dim = when {
+            playing && art != null && !art.isRecycled -> " · ${art.width}×${art.height}"
+            playing && NowPlaying.artStatus.isNotBlank() -> " · ${NowPlaying.artStatus}"
+            else -> ""
+        }
         tvNowPlaying.text =
             if (playing) "$title — ${artist ?: ""}$dim"
             else getString(R.string.status_idle)
@@ -458,13 +462,27 @@ class PreviewActivity : AppCompatActivity() {
         if (isXiaomiDevice()) {
             val tvAutostart = TextView(this).apply {
                 text = "Allow autostart (Xiaomi)"
-                setPadding(0, padV, 0, 0)
+                setPadding(0, padV, 0, padV)
                 setTextColor(0xFFB39DDB.toInt())
                 textSize = 14f
                 setOnClickListener { openAutostart() }
             }
             container.addView(tvAutostart)
         }
+
+        val curArt = NowPlaying.art
+        val artInfo = when {
+            curArt != null && !curArt.isRecycled -> "${curArt.width}×${curArt.height}"
+            NowPlaying.artStatus.isNotBlank() -> NowPlaying.artStatus
+            else -> "Waiting for playback"
+        }
+        val tvArtInfo = TextView(this).apply {
+            text = "Artwork: $artInfo"
+            setPadding(0, padV / 2, 0, 0)
+            setTextColor(0xFF9A9AA8.toInt())
+            textSize = 12f
+        }
+        container.addView(tvArtInfo)
 
         AlertDialog.Builder(this)
             .setTitle("Settings")

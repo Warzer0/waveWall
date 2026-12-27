@@ -7,5 +7,6 @@ object NowPlaying {
     var artist: String? = null
     var art: Bitmap? = null
     var isPlaying: Boolean = false
+    var artStatus: String = ""
     var onChange: (() -> Unit)? = null
 }

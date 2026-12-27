@@ -1,5 +1,6 @@
 package com.example.wavewall
 
+import android.app.Notification
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -7,14 +8,18 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.content.ContextCompat
 import java.net.HttpURLConnection
@@ -76,6 +81,13 @@ class SpotifyListenerService : NotificationListenerService() {
         }
     }
 
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        val c = controller ?: return
+        if (sbn == null || sbn.packageName != c.packageName) return
+        if (NowPlaying.title == null) return
+        tryApplyNotificationArt(sbn, NowPlaying.title)
+    }
+
     override fun onListenerDisconnected() {
         cleanup()
         try {
@@ -120,7 +132,7 @@ class SpotifyListenerService : NotificationListenerService() {
     /**
      * Resolves Spotify artwork URIs (including spotify:image:... and smaller i.scdn.co sizes)
      * to the same high-res path KLWP uses: https://image-cdn.spotifycdn.com/image/ab67616d0000b273<hash>,
-     * keeping the original URL as a fallback. Non-Spotify URIs are returned unchanged.
+     * falling back immediately to the original URI if needed. Non-Spotify URIs are untouched.
      */
     private fun artUrlCandidates(uriStr: String): List<String> {
         val trimmed = uriStr.trim()
@@ -143,13 +155,16 @@ class SpotifyListenerService : NotificationListenerService() {
                 val hash = albumMatch.groupValues[2]
                 out.add("https://image-cdn.spotifycdn.com/image/${prefix}0000b273$hash")
             }
-            out.add("https://image-cdn.spotifycdn.com/image/$normalizedId")
         }
 
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://") ||
             !trimmed.startsWith("spotify:")
         ) {
             out.add(trimmed)
+        }
+
+        if (!normalizedId.isNullOrBlank()) {
+            out.add("https://image-cdn.spotifycdn.com/image/$normalizedId")
         }
         return out.toList()
     }
@@ -190,30 +205,112 @@ class SpotifyListenerService : NotificationListenerService() {
         NowPlaying.art = when {
             songChanged -> bmp
             bmp != null && (currentArt == null || currentArt.isRecycled ||
-                (bmp.width.toLong() * bmp.height.toLong() >=
-                    currentArt.width.toLong() * currentArt.height.toLong())) -> bmp
+                pixelCount(bmp) >= pixelCount(currentArt)) -> bmp
             else -> currentArt
         }
         NowPlaying.isPlaying = c?.playbackState?.state == PlaybackState.STATE_PLAYING
 
+        // Also check the player's media notification icon if metadata art is missing or tiny
+        if (c != null && title != null) {
+            tryFallbackToNotificationArt(c.packageName, title)
+        }
+
         val uri = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
             ?: meta?.getString(MediaMetadata.METADATA_KEY_ART_URI)
             ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
+
         if (uri != null && (songChanged || uri != lastTriedArtUri)) {
             lastTriedArtUri = uri
+            NowPlaying.artStatus = if (NowPlaying.art == null) "fetching art…" else NowPlaying.artStatus
             fetchArt(uri, title, artist)
         } else if (songChanged) {
             lastTriedArtUri = null
+            NowPlaying.artStatus = if (NowPlaying.art == null) "no art uri or bitmap" else ""
+        } else if (NowPlaying.art == null && uri == null) {
+            NowPlaying.artStatus = "no art uri or bitmap"
         }
 
         val cur = NowPlaying.art
         val dim = if (cur != null && !cur.isRecycled) "${cur.width}x${cur.height}" else "none"
         Log.d(
             "WaveWall",
-            "pkg=${c?.packageName} title=${NowPlaying.title} playing=${NowPlaying.isPlaying} art=$dim uri=$uri"
+            "pkg=${c?.packageName} title=${NowPlaying.title} playing=${NowPlaying.isPlaying} art=$dim uri=$uri status=${NowPlaying.artStatus}"
         )
         main.post { NowPlaying.onChange?.invoke() }
         schedulePush()
+    }
+
+    private fun pixelCount(b: Bitmap?): Long =
+        if (b != null && !b.isRecycled) b.width.toLong() * b.height.toLong() else 0L
+
+    private fun tryFallbackToNotificationArt(pkg: String, expectedTitle: String) {
+        val list = try {
+            activeNotifications
+        } catch (_: Throwable) {
+            return
+        } ?: return
+        val match = list.firstOrNull { it.packageName == pkg } ?: return
+        tryApplyNotificationArt(match, expectedTitle)
+    }
+
+    private fun tryApplyNotificationArt(sbn: StatusBarNotification, expectedTitle: String?) {
+        val notifTitle = sbn.notification?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        if (expectedTitle != null && !notifTitle.isNullOrBlank() && notifTitle != expectedTitle) {
+            return
+        }
+        val bmp = extractNotificationArt(sbn) ?: return
+        val cur = NowPlaying.art
+        if (pixelCount(bmp) > pixelCount(cur)) {
+            NowPlaying.art = bmp
+            NowPlaying.artStatus = "notif ${bmp.width}x${bmp.height}"
+            Log.d("WaveWall", "notif art ${bmp.width}x${bmp.height} from ${sbn.packageName}")
+            main.post { NowPlaying.onChange?.invoke() }
+            schedulePush()
+        }
+    }
+
+    private fun extractNotificationArt(sbn: StatusBarNotification): Bitmap? {
+        val n = sbn.notification ?: return null
+        val iconBmp = try {
+            val drawable = n.getLargeIcon()?.loadDrawable(this)
+            when {
+                drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled ->
+                    drawable.bitmap
+                drawable != null && drawable.intrinsicWidth > 0 && drawable.intrinsicHeight > 0 -> {
+                    val b = Bitmap.createBitmap(
+                        drawable.intrinsicWidth, drawable.intrinsicHeight, Bitmap.Config.ARGB_8888
+                    )
+                    val c = Canvas(b)
+                    drawable.setBounds(0, 0, c.width, c.height)
+                    drawable.draw(c)
+                    b
+                }
+                else -> null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        if (iconBmp != null) return iconBmp
+
+        val extras = n.extras ?: return null
+        for (key in listOf(
+            Notification.EXTRA_LARGE_ICON_BIG,
+            Notification.EXTRA_LARGE_ICON,
+            Notification.EXTRA_PICTURE
+        )) {
+            val b = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    extras.getParcelable(key, Bitmap::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    extras.getParcelable(key) as? Bitmap
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            if (b != null && !b.isRecycled) return b
+        }
+        return null
     }
 
     private fun schedulePush() {
@@ -221,24 +318,31 @@ class SpotifyListenerService : NotificationListenerService() {
         main.postDelayed(pushWallpaper, if (NowPlaying.isPlaying) 150L else 1500L)
     }
 
-    private fun fetchUrlBitmap(urlStr: String): Bitmap? {
+    private fun fetchUrlBitmap(urlStr: String): Pair<Bitmap?, String> {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 5000
+                readTimeout = 5000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "WaveWall/1.0")
             }
-            if (conn.responseCode !in 200..299) {
-                Log.w("WaveWall", "art HTTP ${conn.responseCode} for $urlStr")
-                return null
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                Log.w("WaveWall", "art HTTP $code for $urlStr")
+                return null to "HTTP $code"
             }
             val bytes = conn.inputStream.use { it.readBytes() }
-            if (bytes.isEmpty()) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            if (bytes.isEmpty()) return null to "empty response"
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            if (decoded == null) {
+                Log.w("WaveWall", "decode failed (${bytes.size}B, ${conn.contentType}) for $urlStr")
+                null to "decode failed (${conn.contentType ?: "?"})"
+            } else {
+                decoded to "ok"
+            }
         } catch (e: Throwable) {
             Log.e("WaveWall", "art fetch failed for $urlStr", e)
-            null
+            null to (e.javaClass.simpleName + (e.message?.let { ": $it" } ?: ""))
         } finally {
             conn?.disconnect()
         }
@@ -249,38 +353,42 @@ class SpotifyListenerService : NotificationListenerService() {
         Thread {
             var bmp: Bitmap? = null
             var usedUrl: String? = null
+            var lastErr = "fetch failed"
             for (candidate in candidates) {
                 val uri = Uri.parse(candidate)
-                val decoded = if (uri.scheme == "http" || uri.scheme == "https") {
+                val (decoded, status) = if (uri.scheme == "http" || uri.scheme == "https") {
                     fetchUrlBitmap(candidate)
                 } else {
                     try {
-                        contentResolver.openInputStream(uri)?.use { stream ->
+                        val b = contentResolver.openInputStream(uri)?.use { stream ->
                             val bytes = stream.readBytes()
                             if (bytes.isEmpty()) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                         }
+                        if (b != null) b to "ok" else null to "empty content uri"
                     } catch (e: Throwable) {
                         Log.e("WaveWall", "content art failed for $candidate", e)
-                        null
+                        null to e.javaClass.simpleName
                     }
                 }
                 if (decoded != null) {
                     bmp = decoded
                     usedUrl = candidate
                     break
+                } else {
+                    lastErr = status
                 }
             }
             val result = bmp
+            val finalErr = lastErr
             main.post {
                 if (result != null && NowPlaying.title == title && NowPlaying.artist == artist) {
                     val current = NowPlaying.art
-                    val currentPixels = if (current != null && !current.isRecycled) {
-                        current.width.toLong() * current.height.toLong()
-                    } else 0L
-                    val resultPixels = result.width.toLong() * result.height.toLong()
+                    val currentPixels = pixelCount(current)
+                    val resultPixels = pixelCount(result)
                     Log.d("WaveWall", "art fetched ${result.width}x${result.height} from $usedUrl")
                     if (resultPixels >= currentPixels) {
                         NowPlaying.art = result
+                        NowPlaying.artStatus = "${result.width}×${result.height}"
                         NowPlaying.onChange?.invoke()
                         schedulePush()
                     } else {
@@ -288,11 +396,15 @@ class SpotifyListenerService : NotificationListenerService() {
                     }
                 } else {
                     if (result != null && !result.isRecycled) result.recycle()
-                    // Allow retry on the next callback if fetch failed for the current song
-                    if (result == null && lastTriedArtUri == uriStr &&
-                        NowPlaying.title == title && NowPlaying.artist == artist
-                    ) {
-                        lastTriedArtUri = null
+                    if (result == null && NowPlaying.title == title && NowPlaying.artist == artist) {
+                        if (NowPlaying.art == null) {
+                            NowPlaying.artStatus = finalErr
+                            NowPlaying.onChange?.invoke()
+                        }
+                        // Allow retry on the next callback if fetch failed for the current song
+                        if (lastTriedArtUri == uriStr) {
+                            lastTriedArtUri = null
+                        }
                     }
                 }
             }
