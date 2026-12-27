@@ -1,0 +1,10 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Suppress visible Android 12+ system splash screen icon and flash -->
+    <style name="Base.Theme.WaveWall" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">#0F0F14</item>
+        <item name="android:windowSplashScreenBackground">#0F0F14</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+    </style>
+</resources>

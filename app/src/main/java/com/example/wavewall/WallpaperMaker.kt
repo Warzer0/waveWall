@@ -5,8 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
@@ -61,6 +59,7 @@ object WallpaperMaker {
 
     /** User-adjustable layout offsets (-100..100, 0 = default center) and text/blur styling. */
     data class Layout(
+        val artSize: Int = Prefs.ART_SIZE_DEFAULT,
         val artX: Int = 0,
         val artY: Int = 0,
         val bgX: Int = 0,
@@ -75,6 +74,7 @@ object WallpaperMaker {
     )
 
     fun readLayout(context: Context, isLock: Boolean = false) = Layout(
+        artSize = Prefs.artSize(context, isLock),
         artX = Prefs.artOffsetX(context, isLock),
         artY = Prefs.artOffsetY(context, isLock),
         bgX = Prefs.bgOffsetX(context, isLock),
@@ -213,7 +213,7 @@ object WallpaperMaker {
 
     private fun smoothPaint() = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-    private fun screenSize(context: Context): Pair<Int, Int> {
+    internal fun screenSize(context: Context): Pair<Int, Int> {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val w: Int
         val h: Int
@@ -246,6 +246,7 @@ object WallpaperMaker {
         return out
     }
 
+    /** Original art (copied only if HARDWARE) plus an optional smooth blurred full-screen background, shared by home and lock. */
     fun prepare(
         context: Context,
         artIn: Bitmap,
@@ -255,10 +256,8 @@ object WallpaperMaker {
         val (w, h) = screenSize(context)
         val base = if (artIn.config == Bitmap.Config.HARDWARE)
             (artIn.copy(Bitmap.Config.ARGB_8888, false) ?: artIn) else artIn
-        val enhanced = enhance(base, min(w, 1440))
-        if (base !== artIn && enhanced !== base) base.recycle()
-        val blur = if (needBlur) makeBlur(enhanced, w, h, layout.bgX, layout.bgY) else null
-        return Prepared(enhanced, blur, enhanced !== artIn)
+        val blur = if (needBlur) makeBlur(base, w, h, layout.bgX, layout.bgY) else null
+        return Prepared(base, blur, base !== artIn)
     }
 
     /** Reuses enhanced artwork from [base] with a freshly positioned blurred background. */
@@ -292,13 +291,16 @@ object WallpaperMaker {
         val dy = artDy(h, layout)
         val showText = Prefs.showText(context, isLock)
 
+        val artScale = layout.artSize / 100f
+
         when (effect) {
             EFFECT_BLUR -> {
                 drawBackground(canvas, p, w, h)
                 // album art in the middle, with soft edges that melt into the blur
-                val size = w * 0.86f
+                val baseSize = w * 0.86f
+                val size = baseSize * artScale
                 val left = (w - size) / 2f + dx
-                val top = h * 0.29f + dy
+                val top = h * 0.29f + (baseSize - size) / 2f + dy
                 drawFeatheredArt(canvas, p.art, RectF(left, top, left + size, top + size), size * 0.07f)
                 if (showText) {
                     val textPad = w * 0.08f
@@ -312,9 +314,10 @@ object WallpaperMaker {
 
             EFFECT_SQUARE -> {
                 drawBackground(canvas, p, w, h)
-                val size = w * 0.78f
+                val baseSize = w * 0.78f
+                val size = baseSize * artScale
                 val left = (w - size) / 2f + dx
-                val top = h * 0.29f + dy
+                val top = h * 0.29f + (baseSize - size) / 2f + dy
                 drawRoundedArt(canvas, p.art, RectF(left, top, left + size, top + size), w * 0.04f)
                 if (showText) {
                     drawOverlayText(
@@ -339,8 +342,9 @@ object WallpaperMaker {
                 drawBackground(canvas, p, w, h)
                 drawCd(canvas, p, w, h, layout)
                 if (showText) {
-                    val d = w * 0.52f
-                    val cy = h * 0.29f + d / 2f + dy
+                    val baseD = w * 0.52f
+                    val d = baseD * artScale
+                    val cy = h * 0.29f + baseD / 2f + dy
                     drawOverlayText(
                         canvas, out, title, artist, w, h,
                         w * 0.11f, w * 0.89f,
@@ -350,9 +354,10 @@ object WallpaperMaker {
             }
 
             EFFECT_ZOOM -> {
-                val size = w * 0.78f
+                val baseSize = w * 0.78f
+                val size = baseSize * artScale
                 val left = (w - size) / 2f + dx
-                val top = h * 0.29f + dy
+                val top = h * 0.29f + (baseSize - size) / 2f + dy
                 val zoomBg = makeZoomBg(
                     p.art, w, h, left + size / 2f, top + size / 2f, layout.bgX, layout.bgY
                 )
@@ -423,9 +428,10 @@ object WallpaperMaker {
 
         drawBackground(canvas, p, w, h)
 
-        val size = w * 0.85f
+        val baseSize = w * 0.85f
+        val size = baseSize * (layout.artSize / 100f)
         val left = (w - size) / 2f + artDx(w, layout)
-        val top = h * 0.25f + artDy(h, layout)
+        val top = h * 0.25f + (baseSize - size) / 2f + artDy(h, layout)
         drawRoundedArt(canvas, p.art, RectF(left, top, left + size, top + size), w * 0.025f)
         if (Prefs.showText(context, isLock = true)) {
             val textPad = w * 0.08f
@@ -487,9 +493,10 @@ object WallpaperMaker {
             }
         }
 
-        val size = (w * 0.78f).toInt()
+        val baseSize = w * 0.78f
+        val size = max(1, (baseSize * (layout.artSize / 100f)).toInt())
         val left = (w - size) / 2f + artDx(w, layout)
-        val top = h * 0.30f + artDy(h, layout)
+        val top = h * 0.30f + (baseSize - size) / 2f + artDy(h, layout)
         val rect = RectF(left, top, left + size, top + size)
 
         if (drawArt) {
@@ -563,10 +570,13 @@ object WallpaperMaker {
         w: Int, h: Int, glass: Boolean, layout: Layout, isLock: Boolean
     ) {
         val showText = Prefs.showText(context, isLock)
-        val cw = w * 0.78f
+        val artScale = layout.artSize / 100f
+        val baseCw = w * 0.78f
+        val baseCh = if (showText) h * 0.43f else baseCw
+        val cw = baseCw * artScale
+        val ch = baseCh * artScale
         val left = (w - cw) / 2f + artDx(w, layout)
-        val top = h * 0.29f + artDy(h, layout)
-        val ch = if (showText) h * 0.43f else cw
+        val top = h * 0.29f + (baseCh - ch) / 2f + artDy(h, layout)
         val card = RectF(left, top, left + cw, top + ch)
         val radius = cw * 0.07f
         val pad = cw * 0.06f
@@ -672,10 +682,11 @@ object WallpaperMaker {
     // ---------------------------------------------------------------- spinning CD (static, tilted)
 
     private fun drawCd(canvas: Canvas, p: Prepared, w: Int, h: Int, layout: Layout) {
-        val d = w * 0.52f
+        val baseD = w * 0.52f
+        val d = baseD * (layout.artSize / 100f)
         val r = d / 2f
         val cx = w / 2f + artDx(w, layout)
-        val cy = h * 0.29f + r + artDy(h, layout)
+        val cy = h * 0.29f + baseD / 2f + artDy(h, layout)
         val artR = r * 0.55f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -799,47 +810,47 @@ object WallpaperMaker {
         val stripW = max(2, ((sRight - sx) * stripFrac).roundToInt()).coerceAtMost(sRight - sx)
         val stripH = max(2, ((sBottom - sy) * stripFrac).roundToInt()).coerceAtMost(sBottom - sy)
 
-        val lB = (coverRect.left * bw / w).coerceIn(0f, bw.toFloat())
-        val rB = (coverRect.right * bw / w).coerceIn(0f, bw.toFloat())
-        val tB = (coverRect.top * bh / h).coerceIn(0f, bh.toFloat())
-        val bB = (coverRect.bottom * bh / h).coerceIn(0f, bh.toFloat())
+        val lB = (coverRect.left * bw / w).roundToInt().coerceIn(0, bw)
+        val rB = (coverRect.right * bw / w).roundToInt().coerceIn(lB, bw)
+        val tB = (coverRect.top * bh / h).roundToInt().coerceIn(0, bh)
+        val bB = (coverRect.bottom * bh / h).roundToInt().coerceIn(tB, bh)
 
         val bg = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
         val bc = Canvas(bg)
-        val bp = smoothPaint()
-        val bwF = bw.toFloat()
-        val bhF = bh.toFloat()
+        bc.drawColor(Color.BLACK)
+        // Integer destination rects with no AA keep every pixel opaque (no dark seam)
+        val bp = Paint(Paint.FILTER_BITMAP_FLAG)
 
         // Center cover region
         if (rB > lB && bB > tB) {
-            bc.drawBitmap(art, Rect(sx, sy, sRight, sBottom), RectF(lB, tB, rB, bB), bp)
+            bc.drawBitmap(art, Rect(sx, sy, sRight, sBottom), Rect(lB, tB, rB, bB), bp)
         }
         // Top & bottom stretched bands
-        if (rB > lB && tB > 0f) {
-            bc.drawBitmap(art, Rect(sx, sy, sRight, sy + stripH), RectF(lB, 0f, rB, tB), bp)
+        if (rB > lB && tB > 0) {
+            bc.drawBitmap(art, Rect(sx, sy, sRight, sy + stripH), Rect(lB, 0, rB, tB), bp)
         }
-        if (rB > lB && bB < bhF) {
-            bc.drawBitmap(art, Rect(sx, sBottom - stripH, sRight, sBottom), RectF(lB, bB, rB, bhF), bp)
+        if (rB > lB && bB < bh) {
+            bc.drawBitmap(art, Rect(sx, sBottom - stripH, sRight, sBottom), Rect(lB, bB, rB, bh), bp)
         }
         // Left & right stretched bands (if moved horizontally)
-        if (bB > tB && lB > 0f) {
-            bc.drawBitmap(art, Rect(sx, sy, sx + stripW, sBottom), RectF(0f, tB, lB, bB), bp)
+        if (bB > tB && lB > 0) {
+            bc.drawBitmap(art, Rect(sx, sy, sx + stripW, sBottom), Rect(0, tB, lB, bB), bp)
         }
-        if (bB > tB && rB < bwF) {
-            bc.drawBitmap(art, Rect(sRight - stripW, sy, sRight, sBottom), RectF(rB, tB, bwF, bB), bp)
+        if (bB > tB && rB < bw) {
+            bc.drawBitmap(art, Rect(sRight - stripW, sy, sRight, sBottom), Rect(rB, tB, bw, bB), bp)
         }
         // Corner fills (only when shifted on both axes)
-        if (lB > 0f && tB > 0f) {
-            bc.drawBitmap(art, Rect(sx, sy, sx + stripW, sy + stripH), RectF(0f, 0f, lB, tB), bp)
+        if (lB > 0 && tB > 0) {
+            bc.drawBitmap(art, Rect(sx, sy, sx + stripW, sy + stripH), Rect(0, 0, lB, tB), bp)
         }
-        if (rB < bwF && tB > 0f) {
-            bc.drawBitmap(art, Rect(sRight - stripW, sy, sRight, sy + stripH), RectF(rB, 0f, bwF, tB), bp)
+        if (rB < bw && tB > 0) {
+            bc.drawBitmap(art, Rect(sRight - stripW, sy, sRight, sy + stripH), Rect(rB, 0, bw, tB), bp)
         }
-        if (lB > 0f && bB < bhF) {
-            bc.drawBitmap(art, Rect(sx, sBottom - stripH, sx + stripW, sBottom), RectF(0f, bB, lB, bhF), bp)
+        if (lB > 0 && bB < bh) {
+            bc.drawBitmap(art, Rect(sx, sBottom - stripH, sx + stripW, sBottom), Rect(0, bB, lB, bh), bp)
         }
-        if (rB < bwF && bB < bhF) {
-            bc.drawBitmap(art, Rect(sRight - stripW, sBottom - stripH, sRight, sBottom), RectF(rB, bB, bwF, bhF), bp)
+        if (rB < bw && bB < bh) {
+            bc.drawBitmap(art, Rect(sRight - stripW, sBottom - stripH, sRight, sBottom), Rect(rB, bB, bw, bh), bp)
         }
 
         if (blurRadius >= 1) StackBlur.blur(bg, blurRadius)
@@ -847,7 +858,7 @@ object WallpaperMaker {
     }
 
     private fun drawStretch(canvas: Canvas, art: Bitmap, w: Int, h: Int, layout: Layout): RectF {
-        val size = min(w, h).toFloat()
+        val size = min(w, h).toFloat() * (layout.artSize / 100f)
         val left = (w - size) / 2f + artDx(w, layout)
         val top = (h - size) / 2f + artDy(h, layout)
         val coverRect = RectF(left, top, left + size, top + size)
@@ -855,7 +866,7 @@ object WallpaperMaker {
 
         val bg = makeEdgeBackdrop(art, w, h, coverRect, stripFrac = 0.02f, blurRadius = blurRadius)
         try {
-            canvas.drawBitmap(bg, null, Rect(0, 0, w, h), smoothPaint())
+            canvas.drawBitmap(bg, null, Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
         } finally {
             bg.recycle()
         }
@@ -891,15 +902,16 @@ object WallpaperMaker {
      * melting directly into its own surrounding blurred backdrop (moves together with the cover).
      */
     private fun drawSoftFade(canvas: Canvas, art: Bitmap, w: Int, h: Int, layout: Layout): RectF {
-        val size = min(w, h).toFloat()
+        val baseSize = min(w, h).toFloat()
+        val size = baseSize * (layout.artSize / 100f)
         val left = (w - size) / 2f + artDx(w, layout)
-        val top = h * 0.30f + artDy(h, layout)
+        val top = h * 0.30f + (baseSize - size) / 2f + artDy(h, layout)
         val coverRect = RectF(left, top, left + size, top + size)
         val blurRadius = (layout.blurStrength * 44 / 100f).roundToInt()
 
         val bg = makeEdgeBackdrop(art, w, h, coverRect, stripFrac = 0.08f, blurRadius = blurRadius)
         try {
-            canvas.drawBitmap(bg, null, Rect(0, 0, w, h), smoothPaint())
+            canvas.drawBitmap(bg, null, Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
             canvas.drawColor(Color.argb(SOFT_FADE_DARKEN, 0, 0, 0))
         } finally {
             bg.recycle()
@@ -979,8 +991,8 @@ object WallpaperMaker {
 
     /** Draws the art with soft, faded edges so it blends into the blurred background. */
     private fun drawFeatheredArt(canvas: Canvas, art: Bitmap, rect: RectF, feather: Float) {
-        val sw = rect.width().toInt()
-        val sh = rect.height().toInt()
+        val sw = max(1, rect.width().toInt())
+        val sh = max(1, rect.height().toInt())
         val layer = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
         val lc = Canvas(layer)
         drawCenterCrop(lc, art, RectF(0f, 0f, sw.toFloat(), sh.toFloat()), smoothPaint())
@@ -1009,82 +1021,6 @@ object WallpaperMaker {
         c.clipPath(clip)
         drawCenterCrop(c, art, rect, smoothPaint())
         c.restore()
-    }
-
-    /** Upscales small art smoothly, then sharpens it and adds a little color and contrast. */
-    private fun enhance(src: Bitmap, target: Int): Bitmap {
-        var cur = src
-        var made = false
-        try {
-            while (cur.width < target && cur.height < target) {
-                val factor = minOf(2f, target.toFloat() / max(cur.width, cur.height))
-                val nw = (cur.width * factor).roundToInt()
-                val nh = (cur.height * factor).roundToInt()
-                if (nw <= cur.width && nh <= cur.height) break
-                val next = Bitmap.createScaledBitmap(cur, nw, nh, true)
-                if (made) cur.recycle()
-                cur = next
-                made = true
-            }
-
-            val boosted = Bitmap.createBitmap(cur.width, cur.height, Bitmap.Config.ARGB_8888)
-            val cm = ColorMatrix().apply { setSaturation(1.12f) }
-            val c = 1.06f
-            val t = (-0.5f * c + 0.5f) * 255f
-            cm.postConcat(
-                ColorMatrix(
-                    floatArrayOf(
-                        c, 0f, 0f, 0f, t,
-                        0f, c, 0f, 0f, t,
-                        0f, 0f, c, 0f, t,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-            )
-            val p = Paint(Paint.FILTER_BITMAP_FLAG)
-            p.colorFilter = ColorMatrixColorFilter(cm)
-            Canvas(boosted).drawBitmap(cur, 0f, 0f, p)
-            if (made) cur.recycle()
-
-            return if (made) sharpen(boosted, 0.25f) else boosted
-        } catch (e: Throwable) {
-            return src.copy(Bitmap.Config.ARGB_8888, false) ?: src
-        }
-    }
-
-    private fun sharpen(b: Bitmap, amount: Float): Bitmap {
-        val w = b.width
-        val h = b.height
-        val px = IntArray(w * h)
-        b.getPixels(px, 0, w, 0, 0, w, h)
-        val out = px.copyOf()
-        for (y in 1 until h - 1) {
-            for (x in 1 until w - 1) {
-                val i = y * w + x
-                val cc = px[i]
-                val l = px[i - 1]
-                val r = px[i + 1]
-                val u = px[i - w]
-                val d = px[i + w]
-                var res = 0xFF shl 24
-                var shift = 16
-                while (shift >= 0) {
-                    val cv = (cc shr shift) and 0xFF
-                    val sum = ((l shr shift) and 0xFF) + ((r shr shift) and 0xFF) +
-                            ((u shr shift) and 0xFF) + ((d shr shift) and 0xFF)
-                    var v = (cv + amount * (4 * cv - sum)).toInt()
-                    if (v < 0) v = 0
-                    if (v > 255) v = 255
-                    res = res or (v shl shift)
-                    shift -= 8
-                }
-                out[i] = res
-            }
-        }
-        b.recycle()
-        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        result.setPixels(out, 0, w, 0, 0, w, h)
-        return result
     }
 
     private fun drawCenterCrop(

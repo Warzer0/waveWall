@@ -34,7 +34,6 @@ object WallpaperController {
 
     fun update(context: Context) {
         val ctx = context.applicationContext
-        val enabled = Prefs.enabled(ctx)
         val playing = NowPlaying.isPlaying
         val title = NowPlaying.title
         val artist = NowPlaying.artist ?: ""
@@ -42,6 +41,7 @@ object WallpaperController {
         val target = targetFlags(ctx)
         fun screenKey(isLock: Boolean) =
             "${Prefs.style(ctx, isLock)}|${Prefs.showText(ctx, isLock)}|${Prefs.autoColors(ctx, isLock)}" +
+                "|${Prefs.artSize(ctx, isLock)}" +
                 "|${Prefs.artOffsetX(ctx, isLock)},${Prefs.artOffsetY(ctx, isLock)}" +
                 "|${Prefs.bgOffsetX(ctx, isLock)},${Prefs.bgOffsetY(ctx, isLock)}" +
                 "|${Prefs.textOffsetX(ctx, isLock)},${Prefs.textOffsetY(ctx, isLock)}" +
@@ -62,7 +62,7 @@ object WallpaperController {
 
                 val applied = appliedMask(ctx)
 
-                if (!enabled || !playing) {
+                if (target == 0 || !playing) {
                     if (applied != 0) restore(ctx, wm, applied)
                     lastKey = null
                     return@execute

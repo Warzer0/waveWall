@@ -81,9 +81,19 @@ object Prefs {
     const val TEXT_SIZE_MAX = 200
     const val TEXT_SIZE_DEFAULT = 100
 
+    const val ART_SIZE_MIN = 40
+    const val ART_SIZE_MAX = 150
+    const val ART_SIZE_DEFAULT = 100
+
     const val BLUR_MIN = 0
     const val BLUR_MAX = 100
     const val BLUR_DEFAULT = 50
+
+    fun artSize(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getInt(k("artSize", isLock), ART_SIZE_DEFAULT)
+            .coerceIn(ART_SIZE_MIN, ART_SIZE_MAX)
+    fun setArtSize(ctx: Context, v: Int, isLock: Boolean = false) =
+        sp(ctx).edit().putInt(k("artSize", isLock), v.coerceIn(ART_SIZE_MIN, ART_SIZE_MAX)).apply()
 
     fun artOffsetX(ctx: Context, isLock: Boolean = false) =
         sp(ctx).getInt(k("artOffsetX", isLock), 0).coerceIn(-100, 100)
@@ -144,6 +154,7 @@ object Prefs {
 
     fun resetLayout(ctx: Context, isLock: Boolean = false) {
         sp(ctx).edit()
+            .putInt(k("artSize", isLock), ART_SIZE_DEFAULT)
             .putInt(k("artOffsetX", isLock), 0)
             .putInt(k("artOffsetY", isLock), 0)
             .putInt(k("bgOffsetX", isLock), 0)
@@ -155,6 +166,37 @@ object Prefs {
             .putBoolean(k("textShadow", isLock), true)
             .putInt(k("textSize", isLock), TEXT_SIZE_DEFAULT)
             .putInt(k("blurStrength", isLock), BLUR_DEFAULT)
+            .apply()
+    }
+
+    // Normal (fallback) wallpaper crop state — stored independently for Home and Lock
+    fun cropZoom(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getFloat(k("cropZoom", isLock), 1f).coerceIn(1f, 4f)
+    fun cropRotation(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getFloat(k("cropRotation", isLock), 0f).coerceIn(-180f, 180f)
+    fun cropOffsetX(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getFloat(k("cropOffsetX", isLock), 0f)
+    fun cropOffsetY(ctx: Context, isLock: Boolean = false) =
+        sp(ctx).getFloat(k("cropOffsetY", isLock), 0f)
+
+    fun saveCrop(
+        ctx: Context, isLock: Boolean,
+        zoom: Float, rotation: Float, offsetXFrac: Float, offsetYFrac: Float
+    ) {
+        sp(ctx).edit()
+            .putFloat(k("cropZoom", isLock), zoom.coerceIn(1f, 4f))
+            .putFloat(k("cropRotation", isLock), rotation.coerceIn(-180f, 180f))
+            .putFloat(k("cropOffsetX", isLock), offsetXFrac)
+            .putFloat(k("cropOffsetY", isLock), offsetYFrac)
+            .apply()
+    }
+
+    fun resetCrop(ctx: Context, isLock: Boolean = false) {
+        sp(ctx).edit()
+            .remove(k("cropZoom", isLock))
+            .remove(k("cropRotation", isLock))
+            .remove(k("cropOffsetX", isLock))
+            .remove(k("cropOffsetY", isLock))
             .apply()
     }
 }

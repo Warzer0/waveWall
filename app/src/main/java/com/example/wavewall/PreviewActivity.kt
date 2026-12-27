@@ -1,29 +1,52 @@
 package com.example.wavewall
 
+import android.content.ComponentName
+import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Shader
+import android.media.ExifInterface
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.AdapterView
+import android.widget.Button
 import android.widget.CompoundButton
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationManagerCompat
 import com.google.android.material.chip.ChipGroup
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
 import com.google.android.material.tabs.TabLayout
+import java.io.File
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 class PreviewActivity : AppCompatActivity() {
 
     private lateinit var iv: ImageView
+    private lateinit var tvNowPlaying: TextView
+    private lateinit var tvAccessBadge: TextView
     private lateinit var swScreenEnabled: CompoundButton
+    private lateinit var btnFallbackWallpaper: Button
+    private lateinit var btnCropFallback: TextView
+    private lateinit var btnClearFallback: TextView
     private lateinit var spStyle: Spinner
     private lateinit var swText: CompoundButton
     private lateinit var swAuto: CompoundButton
@@ -37,6 +60,7 @@ class PreviewActivity : AppCompatActivity() {
     private lateinit var cgTextColor: ChipGroup
     private lateinit var swTextShadow: CompoundButton
 
+    private lateinit var slArtSize: Slider
     private lateinit var slArtX: Slider
     private lateinit var slArtY: Slider
     private lateinit var slBgX: Slider
@@ -46,6 +70,7 @@ class PreviewActivity : AppCompatActivity() {
     private lateinit var slTextY: Slider
     private lateinit var slTextSize: Slider
 
+    private lateinit var tvArtSize: TextView
     private lateinit var tvArtX: TextView
     private lateinit var tvArtY: TextView
     private lateinit var tvBgX: TextView
@@ -60,6 +85,17 @@ class PreviewActivity : AppCompatActivity() {
     private var cachedPreparedKey: String? = null
     private var lockView = false
     private var syncingControls = false
+    private var promptShown = false
+    private var pickingForLock = false
+
+    private val pickFallback =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+            if (uri != null) {
+                val forLock = pickingForLock
+                val label = if (forLock) "Lock screen" else "Home screen"
+                saveOriginal(uri, forLock, label)
+            }
+        }
 
     // home chip id -> effect number (same order as WallpaperMaker.EFFECT_*)
     private val effectIds = listOf(
@@ -88,7 +124,12 @@ class PreviewActivity : AppCompatActivity() {
         setContentView(R.layout.activity_preview)
 
         iv = findViewById(R.id.ivPreview)
+        tvNowPlaying = findViewById(R.id.tvNowPlaying)
+        tvAccessBadge = findViewById(R.id.tvAccessBadge)
         swScreenEnabled = findViewById(R.id.swScreenEnabled)
+        btnFallbackWallpaper = findViewById(R.id.btnFallbackWallpaper)
+        btnCropFallback = findViewById(R.id.btnCropFallback)
+        btnClearFallback = findViewById(R.id.btnClearFallback)
         spStyle = findViewById(R.id.spStyle)
         swText = findViewById(R.id.swText)
         swAuto = findViewById(R.id.swAuto)
@@ -105,6 +146,7 @@ class PreviewActivity : AppCompatActivity() {
         cgTextColor = findViewById(R.id.cgTextColor)
         swTextShadow = findViewById(R.id.swTextShadow)
 
+        slArtSize = findViewById(R.id.slArtSize)
         slArtX = findViewById(R.id.slArtX)
         slArtY = findViewById(R.id.slArtY)
         slBgX = findViewById(R.id.slBgX)
@@ -114,6 +156,7 @@ class PreviewActivity : AppCompatActivity() {
         slTextY = findViewById(R.id.slTextY)
         slTextSize = findViewById(R.id.slTextSize)
 
+        tvArtSize = findViewById(R.id.tvArtSize)
         tvArtX = findViewById(R.id.tvArtX)
         tvArtY = findViewById(R.id.tvArtY)
         tvBgX = findViewById(R.id.tvBgX)
@@ -122,6 +165,9 @@ class PreviewActivity : AppCompatActivity() {
         tvTextX = findViewById(R.id.tvTextX)
         tvTextY = findViewById(R.id.tvTextY)
         tvTextSize = findViewById(R.id.tvTextSize)
+
+        tvAccessBadge.setOnClickListener { openNotificationAccess() }
+        findViewById<TextView>(R.id.btnSettings).setOnClickListener { showSettingsDialog() }
 
         // Separate Home Screen / Lock Screen tabs
         tabLayoutScreens.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
@@ -136,12 +182,36 @@ class PreviewActivity : AppCompatActivity() {
             override fun onTabReselected(tab: TabLayout.Tab) {}
         })
 
-        // Independent per-screen ON/OFF switch (replaces old Change wallpaper on dropdown)
+        // Independent per-screen ON/OFF switch
         swScreenEnabled.setOnCheckedChangeListener { _, on ->
             if (syncingControls) return@setOnCheckedChangeListener
             Prefs.setScreenEnabled(this, on, lockView)
+            if (on) restartListener(this)
             WallpaperController.resetState()
             WallpaperController.update(this)
+        }
+
+        // Per-tab normal (fallback) wallpaper picker, crop editor & clear action
+        btnFallbackWallpaper.setOnClickListener {
+            pickingForLock = lockView
+            pickFallback.launch("image/*")
+        }
+        btnCropFallback.setOnClickListener {
+            startActivity(
+                Intent(this, CropWallpaperActivity::class.java)
+                    .putExtra(CropWallpaperActivity.EXTRA_IS_LOCK, lockView)
+            )
+        }
+        btnClearFallback.setOnClickListener {
+            val cropped = File(filesDir, CropWallpaperActivity.croppedFileName(lockView))
+            val raw = File(filesDir, CropWallpaperActivity.rawFileName(lockView))
+            val deleted = cropped.delete() or raw.delete()
+            Prefs.resetCrop(this, lockView)
+            if (deleted) {
+                updateFallbackButton()
+                val label = if (lockView) "Lock screen" else "Home screen"
+                Toast.makeText(this, "$label fallback cleared", Toast.LENGTH_SHORT).show()
+            }
         }
 
         // Home effect chips
@@ -196,18 +266,38 @@ class PreviewActivity : AppCompatActivity() {
             refresh()
         }
 
-        // Position sliders (-100..100, double-tap -> 0), blur (0..100, double-tap -> 50), text size (50%..200%, double-tap -> 100%)
-        bindSlider(slArtX, tvArtX, -100, 100, defaultVal = 0) { Prefs.setArtOffsetX(this, it, lockView) }
-        bindSlider(slArtY, tvArtY, -100, 100, defaultVal = 0) { Prefs.setArtOffsetY(this, it, lockView) }
-        bindSlider(slBgX, tvBgX, -100, 100, defaultVal = 0) { Prefs.setBgOffsetX(this, it, lockView) }
-        bindSlider(slBgY, tvBgY, -100, 100, defaultVal = 0) { Prefs.setBgOffsetY(this, it, lockView) }
-        bindSlider(slBlur, tvBlur, Prefs.BLUR_MIN, Prefs.BLUR_MAX, defaultVal = Prefs.BLUR_DEFAULT) {
-            Prefs.setBlurStrength(this, it, lockView)
-        }
-        bindSlider(slTextX, tvTextX, -100, 100, defaultVal = 0) { Prefs.setTextOffsetX(this, it, lockView) }
-        bindSlider(slTextY, tvTextY, -100, 100, defaultVal = 0) { Prefs.setTextOffsetY(this, it, lockView) }
+        // Sliders — double-tap the slider's header label row to reset to its default value
         bindSlider(
-            slTextSize, tvTextSize, Prefs.TEXT_SIZE_MIN, Prefs.TEXT_SIZE_MAX,
+            findViewById(R.id.hdrArtSize), slArtSize, tvArtSize,
+            Prefs.ART_SIZE_MIN, Prefs.ART_SIZE_MAX,
+            defaultVal = Prefs.ART_SIZE_DEFAULT,
+            format = { "$it%" }
+        ) { Prefs.setArtSize(this, it, lockView) }
+        bindSlider(findViewById(R.id.hdrArtX), slArtX, tvArtX, -100, 100, defaultVal = 0) {
+            Prefs.setArtOffsetX(this, it, lockView)
+        }
+        bindSlider(findViewById(R.id.hdrArtY), slArtY, tvArtY, -100, 100, defaultVal = 0) {
+            Prefs.setArtOffsetY(this, it, lockView)
+        }
+        bindSlider(findViewById(R.id.hdrBgX), slBgX, tvBgX, -100, 100, defaultVal = 0) {
+            Prefs.setBgOffsetX(this, it, lockView)
+        }
+        bindSlider(findViewById(R.id.hdrBgY), slBgY, tvBgY, -100, 100, defaultVal = 0) {
+            Prefs.setBgOffsetY(this, it, lockView)
+        }
+        bindSlider(
+            findViewById(R.id.hdrBlur), slBlur, tvBlur,
+            Prefs.BLUR_MIN, Prefs.BLUR_MAX, defaultVal = Prefs.BLUR_DEFAULT
+        ) { Prefs.setBlurStrength(this, it, lockView) }
+        bindSlider(findViewById(R.id.hdrTextX), slTextX, tvTextX, -100, 100, defaultVal = 0) {
+            Prefs.setTextOffsetX(this, it, lockView)
+        }
+        bindSlider(findViewById(R.id.hdrTextY), slTextY, tvTextY, -100, 100, defaultVal = 0) {
+            Prefs.setTextOffsetY(this, it, lockView)
+        }
+        bindSlider(
+            findViewById(R.id.hdrTextSize), slTextSize, tvTextSize,
+            Prefs.TEXT_SIZE_MIN, Prefs.TEXT_SIZE_MAX,
             defaultVal = Prefs.TEXT_SIZE_DEFAULT,
             format = { "$it%" }
         ) { Prefs.setTextSize(this, it, lockView) }
@@ -252,16 +342,230 @@ class PreviewActivity : AppCompatActivity() {
         refresh()
     }
 
+    override fun onResume() {
+        super.onResume()
+        NowPlaying.onChange = {
+            runOnUiThread {
+                updateNowPlayingText()
+                refresh()
+            }
+        }
+        updateNowPlayingText()
+        updateFallbackButton()
+        refresh()
+
+        val hasAccess = hasNotificationAccess()
+        tvAccessBadge.visibility = if (hasAccess) View.GONE else View.VISIBLE
+        if (!hasAccess && !promptShown) {
+            promptShown = true
+            AlertDialog.Builder(this)
+                .setTitle("Allow notification access")
+                .setMessage(
+                    "WaveWall needs notification access to see what music is playing.\n\n" +
+                        "Tap Open settings, find WaveWall, and turn it on.\n\n" +
+                        "Xiaomi: if it is greyed out, go to App info > ⋮ > Allow restricted settings first."
+                )
+                .setPositiveButton("Open settings") { _, _ -> openNotificationAccess() }
+                .setNegativeButton("Later", null)
+                .show()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        NowPlaying.onChange = null
+        WallpaperController.resetState()
+        WallpaperController.update(this)
+    }
+
+    private fun updateNowPlayingText() {
+        val title = NowPlaying.title
+        val artist = NowPlaying.artist
+        val playing = NowPlaying.isPlaying && title != null
+        tvNowPlaying.text =
+            if (playing) "$title — ${artist ?: ""}"
+            else getString(R.string.status_idle)
+    }
+
+    private fun updateFallbackButton() {
+        val cropped = File(filesDir, CropWallpaperActivity.croppedFileName(lockView))
+        val raw = File(filesDir, CropWallpaperActivity.rawFileName(lockView))
+        val label = if (lockView) "Lock" else "Home"
+        val exists = cropped.exists() || raw.exists()
+        btnFallbackWallpaper.text =
+            if (exists) "$label wallpaper (Saved)" else "Pick $label wallpaper"
+        btnCropFallback.visibility = if (exists) View.VISIBLE else View.GONE
+        btnClearFallback.visibility = if (exists) View.VISIBLE else View.GONE
+    }
+
+    private fun hasNotificationAccess() =
+        NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+
+    private fun openNotificationAccess() {
+        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    }
+
+    private fun openAutostart() {
+        try {
+            startActivity(
+                Intent().setComponent(
+                    ComponentName(
+                        "com.miui.securitycenter",
+                        "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                    )
+                )
+            )
+        } catch (_: Throwable) {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+            )
+        }
+    }
+
+    private fun isXiaomiDevice(): Boolean {
+        val maker = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
+        return maker.contains("xiaomi") || maker.contains("redmi") || maker.contains("poco")
+    }
+
+    private fun showSettingsDialog() {
+        val padH = (24 * resources.displayMetrics.density).toInt()
+        val padV = (12 * resources.displayMetrics.density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, padV, padH, padV)
+        }
+
+        val swFade = MaterialSwitch(this).apply {
+            text = "Smooth fade between songs"
+            isChecked = Prefs.fade(this@PreviewActivity)
+            setOnCheckedChangeListener { _, on -> Prefs.setFade(this@PreviewActivity, on) }
+        }
+        container.addView(swFade)
+
+        val hasAccess = hasNotificationAccess()
+        val tvAccess = TextView(this).apply {
+            text = if (hasAccess) "Notification access: ON (tap to manage)"
+            else "Notification access: OFF (tap to fix)"
+            setPadding(0, padV, 0, padV)
+            setTextColor(if (hasAccess) 0xFF81C784.toInt() else 0xFFFFAB91.toInt())
+            textSize = 14f
+            setOnClickListener { openNotificationAccess() }
+        }
+        container.addView(tvAccess)
+
+        if (isXiaomiDevice()) {
+            val tvAutostart = TextView(this).apply {
+                text = "Allow autostart (Xiaomi)"
+                setPadding(0, padV, 0, 0)
+                setTextColor(0xFFB39DDB.toInt())
+                textSize = 14f
+                setOnClickListener { openAutostart() }
+            }
+            container.addView(tvAutostart)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Settings")
+            .setView(container)
+            .setPositiveButton("Done", null)
+            .show()
+    }
+
+    private fun saveOriginal(uri: Uri, forLock: Boolean, label: String) {
+        Thread {
+            var bmp: Bitmap? = null
+            var fitted: Bitmap? = null
+            try {
+                bmp = decodeSampledAndOriented(uri, maxSide = 2560)
+                if (bmp == null) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Could not read that image", Toast.LENGTH_SHORT).show()
+                    }
+                    return@Thread
+                }
+                val rawFile = File(filesDir, CropWallpaperActivity.rawFileName(forLock))
+                rawFile.outputStream().use {
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 95, it)
+                }
+                fitted = WallpaperMaker.fitToScreen(this, bmp)
+                val croppedFile = File(filesDir, CropWallpaperActivity.croppedFileName(forLock))
+                croppedFile.outputStream().use {
+                    fitted.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+                Prefs.resetCrop(this, forLock)
+                runOnUiThread {
+                    updateFallbackButton()
+                    Toast.makeText(this, "$label wallpaper saved — tap Crop to adjust", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Throwable) {
+                runOnUiThread {
+                    Toast.makeText(this, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                if (fitted != null && fitted !== bmp && !fitted.isRecycled) fitted.recycle()
+                if (bmp != null && !bmp.isRecycled) bmp.recycle()
+            }
+        }.start()
+    }
+
+    private fun decodeSampledAndOriented(uri: Uri, maxSide: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / sample > maxSide) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val decoded = contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, opts)
+        } ?: return null
+
+        val orientation = try {
+            contentResolver.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        } catch (_: Throwable) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+
+        val m = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                m.postRotate(90f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                m.postRotate(270f)
+                m.postScale(-1f, 1f)
+            }
+            else -> return decoded
+        }
+        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+        if (rotated !== decoded) decoded.recycle()
+        return rotated
+    }
+
     private fun syncControlsToCurrentTab() {
         syncingControls = true
         try {
             swScreenEnabled.text =
                 if (lockView) "Change Lock Screen wallpaper" else "Change Home Screen wallpaper"
             swScreenEnabled.isChecked = Prefs.screenEnabled(this, lockView)
+            updateFallbackButton()
             spStyle.setSelection(Prefs.style(this, lockView))
             swText.isChecked = Prefs.showText(this, lockView)
             swAuto.isChecked = Prefs.autoColors(this, lockView)
 
+            val artSz = Prefs.artSize(this, lockView)
             val ax = Prefs.artOffsetX(this, lockView)
             val ay = Prefs.artOffsetY(this, lockView)
             val bx = Prefs.bgOffsetX(this, lockView)
@@ -271,6 +575,8 @@ class PreviewActivity : AppCompatActivity() {
             val ty = Prefs.textOffsetY(this, lockView)
             val ts = Prefs.textSize(this, lockView)
 
+            slArtSize.value = artSz.toFloat()
+            tvArtSize.text = "$artSz%"
             slArtX.value = ax.toFloat()
             tvArtX.text = ax.toString()
             slArtY.value = ay.toFloat()
@@ -297,6 +603,7 @@ class PreviewActivity : AppCompatActivity() {
     }
 
     private fun bindSlider(
+        header: View,
         slider: Slider,
         label: TextView,
         minVal: Int,
@@ -314,8 +621,11 @@ class PreviewActivity : AppCompatActivity() {
             }
         }
         val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 if (syncingControls) return false
+                header.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 slider.value = defaultVal.toFloat()
                 label.text = format(defaultVal)
                 save(defaultVal)
@@ -323,17 +633,11 @@ class PreviewActivity : AppCompatActivity() {
                 return true
             }
         })
-        slider.setOnTouchListener { v, event ->
-            detector.onTouchEvent(event)
+        header.setOnTouchListener { v, event ->
+            val handled = detector.onTouchEvent(event)
             if (event.action == MotionEvent.ACTION_UP) v.performClick()
-            false
+            handled
         }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        WallpaperController.resetState()
-        WallpaperController.update(this)
     }
 
     override fun onDestroy() {

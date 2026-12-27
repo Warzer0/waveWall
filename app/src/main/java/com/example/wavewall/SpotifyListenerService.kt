@@ -145,10 +145,13 @@ class SpotifyListenerService : NotificationListenerService() {
 
         NowPlaying.title = title
         NowPlaying.artist = artist
+        val currentArt = NowPlaying.art
         NowPlaying.art = when {
-            bmp != null -> bmp
-            songChanged -> null
-            else -> NowPlaying.art
+            songChanged -> bmp
+            bmp != null && (currentArt == null || currentArt.isRecycled ||
+                (bmp.width.toLong() * bmp.height.toLong() >=
+                    currentArt.width.toLong() * currentArt.height.toLong())) -> bmp
+            else -> currentArt
         }
         NowPlaying.isPlaying = c?.playbackState?.state == PlaybackState.STATE_PLAYING
 
