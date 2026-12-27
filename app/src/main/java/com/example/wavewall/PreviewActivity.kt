@@ -382,8 +382,10 @@ class PreviewActivity : AppCompatActivity() {
         val title = NowPlaying.title
         val artist = NowPlaying.artist
         val playing = NowPlaying.isPlaying && title != null
+        val art = NowPlaying.art
+        val dim = if (playing && art != null && !art.isRecycled) " · ${art.width}×${art.height}" else ""
         tvNowPlaying.text =
-            if (playing) "$title — ${artist ?: ""}"
+            if (playing) "$title — ${artist ?: ""}$dim"
             else getString(R.string.status_idle)
     }
 

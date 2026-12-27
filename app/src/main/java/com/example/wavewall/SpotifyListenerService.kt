@@ -111,6 +111,47 @@ class SpotifyListenerService : NotificationListenerService() {
         private val IGNORED_PACKAGES = setOf(
             "com.google.android.youtube"
         )
+        private val SPOTIFY_ALBUM_ID =
+            Regex("(ab67616d)(?:0000(?:4851|1e02|b273))([0-9a-f]+)", RegexOption.IGNORE_CASE)
+        private val SPOTIFY_SCHEME_ID =
+            Regex("^spotify:image:([0-9a-f]+)$", RegexOption.IGNORE_CASE)
+    }
+
+    /**
+     * Resolves Spotify artwork URIs (including spotify:image:... and smaller i.scdn.co sizes)
+     * to the same high-res path KLWP uses: https://image-cdn.spotifycdn.com/image/ab67616d0000b273<hash>,
+     * keeping the original URL as a fallback. Non-Spotify URIs are returned unchanged.
+     */
+    private fun artUrlCandidates(uriStr: String): List<String> {
+        val trimmed = uriStr.trim()
+        val out = LinkedHashSet<String>()
+        val schemeMatch = SPOTIFY_SCHEME_ID.find(trimmed)
+        val parsed = try {
+            Uri.parse(trimmed)
+        } catch (_: Throwable) {
+            null
+        }
+        val normalizedId = schemeMatch?.groupValues?.get(1)
+            ?: if (trimmed.contains("scdn.co/image/") || trimmed.contains("spotifycdn.com/image/")) {
+                parsed?.lastPathSegment
+            } else null
+
+        if (!normalizedId.isNullOrBlank()) {
+            val albumMatch = SPOTIFY_ALBUM_ID.matchEntire(normalizedId)
+            if (albumMatch != null) {
+                val prefix = albumMatch.groupValues[1]
+                val hash = albumMatch.groupValues[2]
+                out.add("https://image-cdn.spotifycdn.com/image/${prefix}0000b273$hash")
+            }
+            out.add("https://image-cdn.spotifycdn.com/image/$normalizedId")
+        }
+
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://") ||
+            !trimmed.startsWith("spotify:")
+        ) {
+            out.add(trimmed)
+        }
+        return out.toList()
     }
 
     private fun attachToPlayer(controllers: List<MediaController>?) {
@@ -155,19 +196,21 @@ class SpotifyListenerService : NotificationListenerService() {
         }
         NowPlaying.isPlaying = c?.playbackState?.state == PlaybackState.STATE_PLAYING
 
-        if (meta != null) {
-            val uri = meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
-                ?: meta.getString(MediaMetadata.METADATA_KEY_ART_URI)
-                ?: meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
-            if (uri != null && (songChanged || uri != lastTriedArtUri)) {
-                lastTriedArtUri = uri
-                fetchArt(uri, title, artist)
-            }
+        val uri = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_ART_URI)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
+        if (uri != null && (songChanged || uri != lastTriedArtUri)) {
+            lastTriedArtUri = uri
+            fetchArt(uri, title, artist)
+        } else if (songChanged) {
+            lastTriedArtUri = null
         }
 
+        val cur = NowPlaying.art
+        val dim = if (cur != null && !cur.isRecycled) "${cur.width}x${cur.height}" else "none"
         Log.d(
             "WaveWall",
-            "pkg=${c?.packageName} title=${NowPlaying.title} playing=${NowPlaying.isPlaying} art=${NowPlaying.art != null}"
+            "pkg=${c?.packageName} title=${NowPlaying.title} playing=${NowPlaying.isPlaying} art=$dim uri=$uri"
         )
         main.post { NowPlaying.onChange?.invoke() }
         schedulePush()
@@ -178,21 +221,54 @@ class SpotifyListenerService : NotificationListenerService() {
         main.postDelayed(pushWallpaper, if (NowPlaying.isPlaying) 150L else 1500L)
     }
 
+    private fun fetchUrlBitmap(urlStr: String): Bitmap? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000
+                readTimeout = 8000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "WaveWall/1.0")
+            }
+            if (conn.responseCode !in 200..299) {
+                Log.w("WaveWall", "art HTTP ${conn.responseCode} for $urlStr")
+                return null
+            }
+            val bytes = conn.inputStream.use { it.readBytes() }
+            if (bytes.isEmpty()) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (e: Throwable) {
+            Log.e("WaveWall", "art fetch failed for $urlStr", e)
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     private fun fetchArt(uriStr: String, title: String?, artist: String?) {
+        val candidates = artUrlCandidates(uriStr)
         Thread {
             var bmp: Bitmap? = null
-            try {
-                val uri = Uri.parse(uriStr)
-                bmp = if (uri.scheme == "http" || uri.scheme == "https") {
-                    val conn = URL(uriStr).openConnection() as HttpURLConnection
-                    conn.connectTimeout = 8000
-                    conn.readTimeout = 8000
-                    conn.inputStream.use { BitmapFactory.decodeStream(it) }
+            var usedUrl: String? = null
+            for (candidate in candidates) {
+                val uri = Uri.parse(candidate)
+                val decoded = if (uri.scheme == "http" || uri.scheme == "https") {
+                    fetchUrlBitmap(candidate)
                 } else {
-                    contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                    try {
+                        contentResolver.openInputStream(uri)?.use { stream ->
+                            val bytes = stream.readBytes()
+                            if (bytes.isEmpty()) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        }
+                    } catch (e: Throwable) {
+                        Log.e("WaveWall", "content art failed for $candidate", e)
+                        null
+                    }
                 }
-            } catch (e: Throwable) {
-                Log.e("WaveWall", "art fetch failed", e)
+                if (decoded != null) {
+                    bmp = decoded
+                    usedUrl = candidate
+                    break
+                }
             }
             val result = bmp
             main.post {
@@ -202,6 +278,7 @@ class SpotifyListenerService : NotificationListenerService() {
                         current.width.toLong() * current.height.toLong()
                     } else 0L
                     val resultPixels = result.width.toLong() * result.height.toLong()
+                    Log.d("WaveWall", "art fetched ${result.width}x${result.height} from $usedUrl")
                     if (resultPixels >= currentPixels) {
                         NowPlaying.art = result
                         NowPlaying.onChange?.invoke()
@@ -209,8 +286,14 @@ class SpotifyListenerService : NotificationListenerService() {
                     } else {
                         result.recycle()
                     }
-                } else if (result != null && !result.isRecycled) {
-                    result.recycle()
+                } else {
+                    if (result != null && !result.isRecycled) result.recycle()
+                    // Allow retry on the next callback if fetch failed for the current song
+                    if (result == null && lastTriedArtUri == uriStr &&
+                        NowPlaying.title == title && NowPlaying.artist == artist
+                    ) {
+                        lastTriedArtUri = null
+                    }
                 }
             }
         }.start()
