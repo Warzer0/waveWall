@@ -88,6 +88,7 @@ class PreviewActivity : AppCompatActivity() {
     private lateinit var tvTextSize: TextView
 
     private var shown: Bitmap? = null
+    private var animBuffer: Bitmap? = null
     private var cachedPrepared: WallpaperMaker.Prepared? = null
     private var cachedPreparedKey: String? = null
     private var lockView = false
@@ -107,9 +108,7 @@ class PreviewActivity : AppCompatActivity() {
             val now = SystemClock.elapsedRealtime()
             if (lastSpinMs > 0L) {
                 val dtSec = ((now - lastSpinMs).coerceIn(0L, 120L)) / 1000f
-                val eff = activeEffectForCurrentTab()
-                val speed = if (eff == WallpaperMaker.EFFECT_CASSETTE) 62f else 36f
-                spinDeg = (spinDeg + dtSec * speed) % 360f
+                spinDeg = (spinDeg + dtSec * 36f) % 360f
             }
             lastSpinMs = now
             drawAnimatedPreviewFrame()
@@ -718,6 +717,8 @@ class PreviewActivity : AppCompatActivity() {
         iv.setImageBitmap(null)
         shown?.let { if (!it.isRecycled) it.recycle() }
         shown = null
+        animBuffer?.let { if (!it.isRecycled) it.recycle() }
+        animBuffer = null
         cachedPrepared?.recycle()
         cachedPrepared = null
         cachedPreparedKey = null
@@ -783,18 +784,35 @@ class PreviewActivity : AppCompatActivity() {
 
     private fun drawAnimatedPreviewFrame() {
         val prep = cachedPrepared ?: return
-        val buf = shown ?: return
-        if (prep.art.isRecycled || buf.isRecycled) return
+        if (prep.art.isRecycled) return
+        val (screenW, screenH) = WallpaperMaker.screenSize(this)
+        val bw = (screenW / 2).coerceAtLeast(1)
+        val bh = (screenH / 2).coerceAtLeast(1)
+
+        // Ping-pong two half-res buffers so ImageView always uploads the new frame on every GPU
+        val prev = shown
+        val reuse = animBuffer
+        val target = if (reuse != null && !reuse.isRecycled && reuse.width == bw && reuse.height == bh) {
+            reuse
+        } else {
+            reuse?.let { if (!it.isRecycled) it.recycle() }
+            Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        }
+
         val eff = activeEffectForCurrentTab()
         val title = NowPlaying.title ?: "Sample song"
         val artist = NowPlaying.artist ?: "Sample artist"
         val layout = WallpaperMaker.readLayout(this, lockView)
         val showText = Prefs.showText(this, lockView)
+        val c = Canvas(target)
+        c.scale(bw.toFloat() / screenW, bh.toFloat() / screenH)
         WallpaperMaker.renderAnimatedFrame(
-            Canvas(buf), prep, title, artist, buf.width, buf.height, eff, layout, showText,
+            c, prep, title, artist, screenW, screenH, eff, layout, showText,
             spinDeg = spinDeg, tapeProgress = NowPlaying.progressFraction()
         )
-        iv.invalidate()
+        iv.setImageBitmap(target)
+        shown = target
+        animBuffer = prev
     }
 
     /** Shows the effect row for the screen being previewed and context-relevant options. */
@@ -817,8 +835,9 @@ class PreviewActivity : AppCompatActivity() {
         val activeEffect = activeEffectForCurrentTab()
         val isEdgeStyle = activeEffect == WallpaperMaker.EFFECT_STRETCH ||
             activeEffect == WallpaperMaker.EFFECT_SOFT_FADE
+        val hasBlurBg = !showDefaultOptions || style == WallpaperMaker.STYLE_BLUR
         llBgControls.visibility = if (isEdgeStyle) View.GONE else View.VISIBLE
-        llBlurControls.visibility = if (isEdgeStyle) View.VISIBLE else View.GONE
+        llBlurControls.visibility = if (hasBlurBg) View.VISIBLE else View.GONE
         llRotationControls.visibility =
             if (activeEffect == WallpaperMaker.EFFECT_CASSETTE) View.VISIBLE else View.GONE
 
@@ -839,7 +858,7 @@ class PreviewActivity : AppCompatActivity() {
         }
 
         val prepKey = if (needBlur) {
-            "${System.identityHashCode(art)}:${art.width}x${art.height}:1:${layout.bgX}:${layout.bgY}"
+            "${System.identityHashCode(art)}:${art.width}x${art.height}:1:${layout.bgX}:${layout.bgY}:${layout.blurStrength}"
         } else {
             "${System.identityHashCode(art)}:${art.width}x${art.height}:0"
         }

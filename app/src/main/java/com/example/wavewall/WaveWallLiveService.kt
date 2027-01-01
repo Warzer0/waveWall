@@ -127,8 +127,7 @@ class WaveWallLiveService : WallpaperService() {
             if (shouldSpin) {
                 if (lastFrameMs > 0L) {
                     val dtSec = ((now - lastFrameMs).coerceIn(0L, 120L)) / 1000f
-                    val speedDegPerSec = if (effect == WallpaperMaker.EFFECT_CASSETTE) 62f else 36f
-                    spinDeg = (spinDeg + dtSec * speedDegPerSec) % 360f
+                    spinDeg = (spinDeg + dtSec * SPIN_DEG_PER_SEC) % 360f
                 }
                 lastFrameMs = now
             } else {
@@ -199,7 +198,7 @@ class WaveWallLiveService : WallpaperService() {
             needBlur: Boolean
         ): WallpaperMaker.Prepared {
             val key = if (needBlur) {
-                "${System.identityHashCode(art)}:${art.width}x${art.height}:1:${layout.bgX}:${layout.bgY}"
+                "${System.identityHashCode(art)}:${art.width}x${art.height}:1:${layout.bgX}:${layout.bgY}:${layout.blurStrength}"
             } else {
                 "${System.identityHashCode(art)}:${art.width}x${art.height}:0"
             }
@@ -244,5 +243,6 @@ class WaveWallLiveService : WallpaperService() {
 
     companion object {
         private const val FRAME_DELAY_MS = 33L // ~30 fps smooth animation
+        private const val SPIN_DEG_PER_SEC = 36f // 1 full turn every 10 seconds
     }
 }

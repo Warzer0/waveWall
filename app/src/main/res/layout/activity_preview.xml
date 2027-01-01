@@ -261,6 +261,14 @@
                         android:textColor="#FFFFFF" />
 
                     <com.google.android.material.chip.Chip
+                        android:id="@+id/chipCassette"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Cassette"
+                        android:textColor="#FFFFFF" />
+
+                    <com.google.android.material.chip.Chip
                         android:id="@+id/chipZoom"
                         style="@style/Widget.Material3.Chip.Filter"
                         android:layout_width="wrap_content"
@@ -282,14 +290,6 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Soft Fade"
-                        android:textColor="#FFFFFF" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipCassette"
-                        style="@style/Widget.Material3.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Cassette"
                         android:textColor="#FFFFFF" />
                 </com.google.android.material.chip.ChipGroup>
             </HorizontalScrollView>
@@ -374,6 +374,14 @@
                         android:textColor="#FFFFFF" />
 
                     <com.google.android.material.chip.Chip
+                        android:id="@+id/chipLCassette"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Cassette"
+                        android:textColor="#FFFFFF" />
+
+                    <com.google.android.material.chip.Chip
                         android:id="@+id/chipLClassic"
                         style="@style/Widget.Material3.Chip.Filter"
                         android:layout_width="wrap_content"
@@ -403,14 +411,6 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Soft Fade"
-                        android:textColor="#FFFFFF" />
-
-                    <com.google.android.material.chip.Chip
-                        android:id="@+id/chipLCassette"
-                        style="@style/Widget.Material3.Chip.Filter"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Cassette"
                         android:textColor="#FFFFFF" />
                 </com.google.android.material.chip.ChipGroup>
             </HorizontalScrollView>
@@ -760,7 +760,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Blur strength"
+                    android:text="Background blur"
                     android:textColor="#9A9AA8"
                     android:textSize="13sp" />
 

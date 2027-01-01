@@ -114,12 +114,15 @@ object WallpaperController {
             }
             if ((target and LOCK) != 0) {
                 val lp = if (!lockNeedsBlur ||
-                    (homeNeedsBlur && lockLayout.bgX == homeLayout.bgX && lockLayout.bgY == homeLayout.bgY)
+                    (homeNeedsBlur && lockLayout.bgX == homeLayout.bgX &&
+                        lockLayout.bgY == homeLayout.bgY &&
+                        lockLayout.blurStrength == homeLayout.blurStrength)
                 ) {
                     prepared
                 } else {
-                    WallpaperMaker.withBlur(ctx, prepared, lockLayout.bgX, lockLayout.bgY)
-                        .also { lockPrepared = it }
+                    WallpaperMaker.withBlur(
+                        ctx, prepared, lockLayout.bgX, lockLayout.bgY, lockLayout.blurStrength
+                    ).also { lockPrepared = it }
                 }
                 lock = WallpaperMaker.buildLock(ctx, lp, title, artist, lockLayout)
             }

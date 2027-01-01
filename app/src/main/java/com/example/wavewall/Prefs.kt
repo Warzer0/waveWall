@@ -52,12 +52,15 @@ object Prefs {
     fun screenEnabled(ctx: Context, isLock: Boolean): Boolean {
         val key = if (isLock) "lock_enabled" else "home_enabled"
         val p = sp(ctx)
-        if (p.contains(key)) return p.getBoolean(key, true)
-        return when (p.getInt("target", 0)) {
-            1 -> !isLock
-            2 -> isLock
-            else -> true
+        if (p.contains(key)) return p.getBoolean(key, false)
+        if (p.contains("target")) {
+            return when (p.getInt("target", 0)) {
+                1 -> !isLock
+                2 -> isLock
+                else -> true
+            }
         }
+        return false
     }
 
     fun setScreenEnabled(ctx: Context, v: Boolean, isLock: Boolean) {

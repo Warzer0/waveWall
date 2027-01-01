@@ -49,8 +49,7 @@ object WallpaperMaker {
     // Your original Default look keeps its own darkness
     private const val DEFAULT_DARKEN = 110
 
-    // Smooth blur for the new effects: bigger number = softer. Darkness: bigger = darker.
-    private const val BLUR_RADIUS = 22
+    // Smooth blur darkness for the effects: bigger = darker.
     private const val BLUR_DARKEN = 60
 
     // Soft Fade effect: keeps the blurred background rich and vibrant behind the faded cover
@@ -279,14 +278,17 @@ object WallpaperMaker {
         val (w, h) = screenSize(context)
         val base = if (artIn.config == Bitmap.Config.HARDWARE)
             (artIn.copy(Bitmap.Config.ARGB_8888, false) ?: artIn) else artIn
-        val blur = if (needBlur) makeBlur(base, w, h, layout.bgX, layout.bgY) else null
+        val blur = if (needBlur) makeBlur(base, w, h, layout.bgX, layout.bgY, layout.blurStrength) else null
         return Prepared(base, blur, base !== artIn)
     }
 
-    /** Reuses enhanced artwork from [base] with a freshly positioned blurred background. */
-    fun withBlur(context: Context, base: Prepared, bgX: Int, bgY: Int): Prepared {
+    /** Reuses original artwork from [base] with a freshly positioned/blurred background. */
+    fun withBlur(
+        context: Context, base: Prepared, bgX: Int, bgY: Int,
+        blurStrength: Int = Prefs.BLUR_DEFAULT
+    ): Prepared {
         val (w, h) = screenSize(context)
-        return Prepared(base.art, makeBlur(base.art, w, h, bgX, bgY), ownsArt = false)
+        return Prepared(base.art, makeBlur(base.art, w, h, bgX, bgY, blurStrength), ownsArt = false)
     }
 
     /** Single-call version: the home screen wallpaper. */
@@ -375,7 +377,7 @@ object WallpaperMaker {
                 val left = (w - size) / 2f + dx
                 val top = h * 0.29f + (baseSize - size) / 2f + dy
                 val zoomBg = makeZoomBg(
-                    p.art, w, h, left + size / 2f, top + size / 2f, layout.bgX, layout.bgY
+                    p.art, w, h, left + size / 2f, top + size / 2f, layout.bgX, layout.bgY, layout.blurStrength
                 )
                 try {
                     canvas.drawBitmap(zoomBg, null, Rect(0, 0, w, h), smoothPaint())
@@ -556,9 +558,12 @@ object WallpaperMaker {
             }
 
             else -> {
-                val tiny = Bitmap.createScaledBitmap(art, 16, 16, true)
-                drawCenterCrop(canvas, tiny, full, paint, layout.bgX.toFloat(), layout.bgY.toFloat())
-                if (tiny !== art) tiny.recycle()
+                val bg = makeBlur(art, w, h, layout.bgX, layout.bgY, layout.blurStrength)
+                try {
+                    canvas.drawBitmap(bg, null, Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
+                } finally {
+                    bg.recycle()
+                }
                 canvas.drawColor(Color.argb(DEFAULT_DARKEN, 0, 0, 0))
             }
         }
@@ -818,12 +823,12 @@ object WallpaperMaker {
         canvas.drawCircle(cx, cy, holeR, paint)
     }
 
-    // ---------------------------------------------------------------- frosted tinted cassette
+    // ---------------------------------------------------------------- solid color cassette
 
     /**
-     * Minimal frosted translucent cassette tinted with the album art's dominant color.
+     * Solid-color cassette shell tinted directly from the album art's dominant color.
      * The left magnetic tape spool shrinks while the right spool grows as the song plays,
-     * and both toothed reels spin smoothly in Live Wallpaper mode.
+     * and both spoked reels spin smoothly in Live Wallpaper mode.
      */
     private fun drawCassette(
         canvas: Canvas, p: Prepared, w: Int, h: Int,
@@ -838,16 +843,18 @@ object WallpaperMaker {
         val shell = RectF(cx - cw / 2f, cy - ch / 2f, cx + cw / 2f, cy + ch / 2f)
         val corner = cw * 0.038f
 
-        // Compute soft frosted tint from dominant color (lift very dark covers so shell stays visible)
+        // Solid color directly from album artwork (gently lift near-black covers so details stay readable)
         val hsv = FloatArray(3)
         Color.colorToHSV(p.dominant, hsv)
-        if (hsv[2] < 0.38f) hsv[2] = 0.38f
-        hsv[1] = min(hsv[1] * 0.92f, 0.85f)
-        val tint = Color.HSVToColor(hsv)
-        val tr = Color.red(tint)
-        val tg = Color.green(tint)
-        val tb = Color.blue(tint)
-        val darkTint = darken(tint, 0.45f)
+        if (hsv[2] < 0.18f) hsv[2] = 0.18f
+        val shellColor = Color.HSVToColor(hsv)
+        val lightShell = blendColor(shellColor, Color.WHITE, 0.14f)
+        val darkShell = darken(shellColor, 0.72f)
+        val edgeColor = if (luminance(shellColor) > 0.65) {
+            Color.argb(120, 0, 0, 0)
+        } else {
+            Color.argb(110, 255, 255, 255)
+        }
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -855,44 +862,33 @@ object WallpaperMaker {
         if (layout.rotation != 0) canvas.rotate(layout.rotation.toFloat(), cx, cy)
 
         // Soft floating shadow beneath the cassette
-        val shadow = RectF(shell.left, shell.top + ch * 0.032f, shell.right, shell.bottom + ch * 0.042f)
+        val shadow = RectF(shell.left, shell.top + ch * 0.032f, shell.right, shell.bottom + ch * 0.044f)
         paint.style = Paint.Style.FILL
-        paint.color = Color.argb(95, 0, 0, 0)
+        paint.color = Color.argb(110, 0, 0, 0)
         canvas.drawRoundRect(shadow, corner * 1.1f, corner * 1.1f, paint)
 
-        // Translucent frosted acrylic shell tinted with album art color
-        paint.shader = LinearGradient(
-            shell.left, shell.top, shell.right, shell.bottom,
-            intArrayOf(
-                Color.argb(150, tr, tg, tb),
-                Color.argb(105, tr, tg, tb),
-                Color.argb(145, Color.red(darkTint), Color.green(darkTint), Color.blue(darkTint))
-            ),
-            floatArrayOf(0f, 0.52f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        // Solid opaque plastic shell in the album art color
+        paint.color = shellColor
         canvas.drawRoundRect(shell, corner, corner, paint)
-        paint.shader = null
 
-        // Subtle glass sheen across the top half of the shell
+        // Subtle molded bevel shading so the solid plastic reads cleanly without looking flat
         paint.shader = LinearGradient(
             0f, shell.top, 0f, shell.bottom,
             intArrayOf(
-                Color.argb(72, 255, 255, 255),
-                Color.argb(18, 255, 255, 255),
-                Color.argb(0, 255, 255, 255),
-                Color.argb(38, 0, 0, 0)
+                Color.argb(38, 255, 255, 255),
+                Color.TRANSPARENT,
+                Color.argb(42, 0, 0, 0)
             ),
-            floatArrayOf(0f, 0.30f, 0.58f, 1f),
+            floatArrayOf(0f, 0.35f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(shell, corner, corner, paint)
         paint.shader = null
 
-        // Inner bevel structural ribs along left/right edges
+        // Subtle molded side ribs along left/right edges
         val ribW = cw * 0.022f
         val ribInset = cw * 0.028f
-        paint.color = Color.argb(46, 255, 255, 255)
+        paint.color = lightShell
         canvas.drawRoundRect(
             RectF(shell.left + ribInset, shell.top + ch * 0.14f, shell.left + ribInset + ribW, shell.bottom - ch * 0.16f),
             ribW / 2f, ribW / 2f, paint
@@ -902,7 +898,7 @@ object WallpaperMaker {
             ribW / 2f, ribW / 2f, paint
         )
 
-        // Album art label sticker (wide rounded rect with clipped top corners)
+        // Album art label sticker (wide rounded rect)
         val labelLeft = shell.left + cw * 0.068f
         val labelRight = shell.right - cw * 0.068f
         val labelTop = shell.top + ch * 0.115f
@@ -916,11 +912,10 @@ object WallpaperMaker {
         canvas.save()
         canvas.clipPath(labelPath)
         drawCenterCrop(canvas, p.art, labelRect, smoothPaint())
-        // Very subtle tinted edge vignette so the label feels tucked inside the acrylic shell
         paint.style = Paint.Style.FILL
         paint.shader = LinearGradient(
             0f, labelTop, 0f, labelBottom,
-            intArrayOf(Color.argb(26, 255, 255, 255), Color.TRANSPARENT, Color.argb(38, 0, 0, 0)),
+            intArrayOf(Color.argb(18, 255, 255, 255), Color.TRANSPARENT, Color.argb(30, 0, 0, 0)),
             floatArrayOf(0f, 0.25f, 1f),
             Shader.TileMode.CLAMP
         )
@@ -930,8 +925,8 @@ object WallpaperMaker {
 
         // Crisp subtle rim around the label sticker
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = max(1.2f, cw * 0.0028f)
-        paint.color = Color.argb(120, 255, 255, 255)
+        paint.strokeWidth = max(1.4f, cw * 0.003f)
+        paint.color = darkShell
         canvas.drawRoundRect(labelRect, labelCorner, labelCorner, paint)
 
         // Center tape window cutout showing left/right shrinking/growing magnetic tape spools
@@ -1058,7 +1053,7 @@ object WallpaperMaker {
         drawReel(leftReelX)
         drawReel(rightReelX)
 
-        // Bottom trapezoid tape bridge ridge
+        // Bottom trapezoid tape bridge ridge (solid molded slightly darker plastic)
         val trapTop = shell.bottom - ch * 0.23f
         val trapBot = shell.bottom
         val trapTopHalf = cw * 0.32f
@@ -1071,25 +1066,19 @@ object WallpaperMaker {
             close()
         }
         paint.style = Paint.Style.FILL
-        paint.shader = LinearGradient(
-            0f, trapTop, 0f, trapBot,
-            intArrayOf(Color.argb(75, 255, 255, 255), Color.argb(65, 0, 0, 0)),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        paint.color = darkShell
         canvas.drawPath(trap, paint)
-        paint.shader = null
 
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = max(1.4f, cw * 0.003f)
-        paint.color = Color.argb(135, 255, 255, 255)
+        paint.color = edgeColor
         canvas.drawPath(trap, paint)
 
         // 4 guide holes along the bottom trapezoid bridge
         val holeY = trapTop + (trapBot - trapTop) * 0.62f
         val holeR = ch * 0.036f
         paint.style = Paint.Style.FILL
-        paint.color = Color.argb(185, 14, 14, 18)
+        paint.color = Color.argb(235, 14, 14, 18)
         canvas.drawCircle(cx - cw * 0.21f, holeY, holeR, paint)
         canvas.drawCircle(cx + cw * 0.21f, holeY, holeR, paint)
         val slotW = holeR * 1.9f
@@ -1104,7 +1093,7 @@ object WallpaperMaker {
         )
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = max(1f, cw * 0.0022f)
-        paint.color = Color.argb(120, 255, 255, 255)
+        paint.color = edgeColor
         canvas.drawCircle(cx - cw * 0.21f, holeY, holeR, paint)
         canvas.drawCircle(cx + cw * 0.21f, holeY, holeR, paint)
 
@@ -1114,11 +1103,11 @@ object WallpaperMaker {
         val sR = max(3f, cw * 0.017f)
         fun drawScrew(sx: Float, sy: Float) {
             paint.style = Paint.Style.FILL
-            paint.color = Color.argb(135, 24, 24, 30)
+            paint.color = Color.argb(200, 24, 24, 30)
             canvas.drawCircle(sx, sy, sR, paint)
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = max(1f, sR * 0.22f)
-            paint.color = Color.argb(180, 235, 235, 242)
+            paint.color = Color.argb(205, 235, 235, 242)
             canvas.drawCircle(sx, sy, sR, paint)
             val arm = sR * 0.56f
             canvas.drawLine(sx - arm, sy, sx + arm, sy, paint)
@@ -1130,10 +1119,10 @@ object WallpaperMaker {
         drawScrew(shell.right - sOffX, shell.bottom - sOffY)
         drawScrew(cx, trapTop + (trapBot - trapTop) * 0.28f)
 
-        // Outer frosted acrylic glass border
+        // Subtle crisp border around the solid cassette shell
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = max(2f, cw * 0.0042f)
-        paint.color = Color.argb(170, 255, 255, 255)
+        paint.color = edgeColor
         canvas.drawRoundRect(shell, corner, corner, paint)
 
         canvas.restore()
@@ -1155,7 +1144,8 @@ object WallpaperMaker {
      * straight lines from the middle. Built at 1/3 size for speed, then enlarged.
      */
     private fun makeZoomBg(
-        art: Bitmap, w: Int, h: Int, centerX: Float, centerY: Float, bgX: Int, bgY: Int
+        art: Bitmap, w: Int, h: Int, centerX: Float, centerY: Float,
+        bgX: Int, bgY: Int, blurStrength: Int = Prefs.BLUR_DEFAULT
     ): Bitmap {
         val bw = max(w / 3, 90)
         val bh = max(h / 3, 180)
@@ -1182,8 +1172,8 @@ object WallpaperMaker {
         }
         base.recycle()
 
-        // tiny blur to smooth the steps between the copies
-        StackBlur.blur(out, 2)
+        val radius = (blurStrength * 16 / 100f).roundToInt()
+        if (radius >= 1) StackBlur.blur(out, radius)
         return out
     }
 
@@ -1378,7 +1368,10 @@ object WallpaperMaker {
         canvas.drawColor(Color.argb(BLUR_DARKEN, 0, 0, 0))
     }
 
-    private fun makeBlur(art: Bitmap, w: Int, h: Int, bgX: Int = 0, bgY: Int = 0): Bitmap {
+    private fun makeBlur(
+        art: Bitmap, w: Int, h: Int, bgX: Int = 0, bgY: Int = 0,
+        blurStrength: Int = Prefs.BLUR_DEFAULT
+    ): Bitmap {
         val bw = max(w / 4, 48)
         val bh = max(h / 4, 96)
         val out = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
@@ -1386,7 +1379,8 @@ object WallpaperMaker {
             Canvas(out), art, RectF(0f, 0f, bw.toFloat(), bh.toFloat()),
             smoothPaint(), bgX.toFloat(), bgY.toFloat()
         )
-        StackBlur.blur(out, BLUR_RADIUS)
+        val radius = (blurStrength * 44 / 100f).roundToInt()
+        if (radius >= 1) StackBlur.blur(out, radius)
         return out
     }
 
@@ -1469,6 +1463,15 @@ object WallpaperMaker {
         (Color.green(color) * f).toInt(),
         (Color.blue(color) * f).toInt()
     )
+
+    private fun blendColor(c1: Int, c2: Int, ratio: Float): Int {
+        val inv = 1f - ratio
+        return Color.rgb(
+            (Color.red(c1) * inv + Color.red(c2) * ratio).roundToInt(),
+            (Color.green(c1) * inv + Color.green(c2) * ratio).roundToInt(),
+            (Color.blue(c1) * inv + Color.blue(c2) * ratio).roundToInt()
+        )
+    }
 
     private fun luminance(color: Int): Double =
         (0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)) / 255.0
