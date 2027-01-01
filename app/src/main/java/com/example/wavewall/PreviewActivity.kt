@@ -304,6 +304,12 @@ class PreviewActivity : AppCompatActivity() {
             defaultVal = Prefs.ART_SIZE_DEFAULT,
             format = { "$it%" }
         ) { Prefs.setArtSize(this, it, lockView) }
+        bindSlider(
+            findViewById(R.id.hdrRotation), slRotation, tvRotation,
+            Prefs.CASSETTE_ROT_MIN, Prefs.CASSETTE_ROT_MAX,
+            defaultVal = Prefs.CASSETTE_ROT_DEFAULT,
+            format = { "$it°" }
+        ) { Prefs.setCassetteRotation(this, it, lockView) }
         bindSlider(findViewById(R.id.hdrArtX), slArtX, tvArtX, -100, 100, defaultVal = 0) {
             Prefs.setArtOffsetX(this, it, lockView)
         }

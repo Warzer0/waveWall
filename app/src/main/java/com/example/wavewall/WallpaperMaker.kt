@@ -868,8 +868,9 @@ object WallpaperMaker {
         canvas.drawRoundRect(shadow, corner * 1.1f, corner * 1.1f, paint)
 
         // Solid opaque plastic shell in the album art color
+        val shellPath = Path().apply { addRoundRect(shell, corner, corner, Path.Direction.CW) }
         paint.color = shellColor
-        canvas.drawRoundRect(shell, corner, corner, paint)
+        canvas.drawPath(shellPath, paint)
 
         // Subtle molded bevel shading so the solid plastic reads cleanly without looking flat
         paint.shader = LinearGradient(
@@ -882,8 +883,36 @@ object WallpaperMaker {
             floatArrayOf(0f, 0.35f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawRoundRect(shell, corner, corner, paint)
+        canvas.drawPath(shellPath, paint)
         paint.shader = null
+
+        // Molded retro cassette groove lines and fine grid texture across the plastic shell
+        canvas.save()
+        canvas.clipPath(shellPath)
+        val grooveStep = max(5f, ch * 0.028f)
+        val grooveStroke = max(1f, cw * 0.0018f)
+        val grooveDark = Paint().apply {
+            color = Color.argb(30, 0, 0, 0)
+            strokeWidth = grooveStroke
+        }
+        val grooveLight = Paint().apply {
+            color = Color.argb(22, 255, 255, 255)
+            strokeWidth = grooveStroke
+        }
+        var gy = shell.top + grooveStep
+        while (gy < shell.bottom) {
+            canvas.drawLine(shell.left, gy, shell.right, gy, grooveDark)
+            canvas.drawLine(shell.left, gy + grooveStroke, shell.right, gy + grooveStroke, grooveLight)
+            gy += grooveStep
+        }
+        val gridStep = max(9f, grooveStep * 1.8f)
+        grooveDark.color = Color.argb(18, 0, 0, 0)
+        var gx = shell.left + gridStep
+        while (gx < shell.right) {
+            canvas.drawLine(gx, shell.top, gx, shell.bottom, grooveDark)
+            gx += gridStep
+        }
+        canvas.restore()
 
         // Subtle molded side ribs along left/right edges
         val ribW = cw * 0.022f
@@ -959,16 +988,21 @@ object WallpaperMaker {
         canvas.save()
         canvas.clipPath(winPath)
 
-        // Smoked dark window backing (subtle translucent look)
-        paint.style = Paint.Style.FILL
-        paint.color = Color.argb(140, 14, 14, 18)
-        canvas.drawRect(winRect, paint)
+        // True cutout window: un-rotate to draw the exact blurred wallpaper background behind the cassette
+        if (layout.rotation != 0) canvas.rotate(-layout.rotation.toFloat(), cx, cy)
+        drawBackground(canvas, p, w, h)
+        if (layout.rotation != 0) canvas.rotate(layout.rotation.toFloat(), cx, cy)
 
-        // Magnetic tape spools
+        // Magnetic tape spools (drawn as rings so the blurred background shows through both reel holes)
         fun drawTapeSpool(rx: Float, tapeR: Float) {
             paint.style = Paint.Style.FILL
             paint.color = Color.argb(235, 34, 24, 19)
-            canvas.drawCircle(rx, winCy, tapeR, paint)
+            val spoolPath = Path().apply {
+                fillType = Path.FillType.EVEN_ODD
+                addCircle(rx, winCy, tapeR, Path.Direction.CW)
+                addCircle(rx, winCy, hubOuterR * 0.96f, Path.Direction.CW)
+            }
+            canvas.drawPath(spoolPath, paint)
             // Subtle concentric ribbon sheen rings
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = max(1f, cw * 0.002f)
